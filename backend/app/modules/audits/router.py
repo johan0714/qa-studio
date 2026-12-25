@@ -179,7 +179,7 @@ def get_audit_progress(
 
     executed = sum(1 for r in runs if r.status != TestRunStatus.not_run)
     passed = sum(1 for r in runs if r.status == TestRunStatus.passed)
-    failed = sum(1 for r in runs if r.status in {TestRunStatus.failed, TestRunStatus.error})
+    failed = sum(1 for r in runs if r.status == TestRunStatus.failed)
     pending = max(0, planned - executed)
 
     findings_count = db.scalar(select(func.count(Finding.id)).where(Finding.audit_id == audit.id)) or 0

@@ -55,7 +55,8 @@ def build_and_save_report(
 
     executed_runs = [r for r in test_runs if r.status != TestRunStatus.not_run]
     passed_runs = [r for r in executed_runs if r.status == TestRunStatus.passed]
-    failed_runs = [r for r in executed_runs if r.status in {TestRunStatus.failed, TestRunStatus.error}]
+    failed_runs = [r for r in executed_runs if r.status == TestRunStatus.failed]
+    infra_error_runs = [r for r in executed_runs if r.status == TestRunStatus.error]
 
     summary_json = {
         "disclaimer": MANDATORY_DISCLAIMER,
@@ -73,6 +74,7 @@ def build_and_save_report(
             "executed": len(executed_runs),
             "passed": len(passed_runs),
             "failed": len(failed_runs),
+            "infra_errors": len(infra_error_runs),
             "not_run": max(0, len(test_cases) - len(executed_runs)),
         },
         "functionalities_inventory": [

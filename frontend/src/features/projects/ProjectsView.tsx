@@ -381,7 +381,7 @@ export function ProjectsView({ user }: { user: User | null }) {
       )}
 
       <div className="grid gap-4 lg:grid-cols-12">
-        <div className="overflow-hidden rounded-md border border-slate-200 bg-white lg:col-span-5">
+        <div className="overflow-x-auto rounded-md border border-slate-200 bg-white lg:col-span-5">
           <table className="w-full text-left text-sm">
             <thead className="border-b border-slate-200 bg-slate-50 text-xs font-medium uppercase tracking-wide text-slate-500">
               <tr>

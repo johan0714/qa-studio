@@ -301,7 +301,7 @@ export function AuditsView({ user }: { user: User | null }) {
       )}
 
       <div className="grid gap-4 lg:grid-cols-12">
-        <div className="overflow-hidden rounded-md border border-slate-200 bg-white lg:col-span-4">
+        <div className="overflow-x-auto rounded-md border border-slate-200 bg-white lg:col-span-4">
           <table className="w-full text-left text-xs">
             <thead className="border-b border-slate-200 bg-slate-50 uppercase text-slate-500">
               <tr>
@@ -509,7 +509,7 @@ export function AuditsView({ user }: { user: User | null }) {
                 ))}
               </div>
 
-              <div className="p-4">
+              <div className="overflow-x-auto p-4">
                 {tab === "phases" && (
                   <table className="w-full text-left text-xs">
                     <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">

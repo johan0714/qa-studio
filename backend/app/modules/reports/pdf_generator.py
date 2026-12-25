@@ -81,13 +81,13 @@ def render_report_pdf(summary_json: dict) -> bytes:
 
     matrix_table = Table(
         [
-            ["Planificadas", "Ejecutadas", "Aprobadas", "Fallidas", "No ejecutadas", "Evidencias"],
+            ["Planificadas", "Ejecutadas", "Aprobadas", "Fallidas", "Err. entorno", "Evidencias"],
             [
                 str(matrix.get("planned", 0)),
                 str(matrix.get("executed", 0)),
                 str(matrix.get("passed", 0)),
                 str(matrix.get("failed", 0)),
-                str(matrix.get("not_run", 0)),
+                str(matrix.get("infra_errors", 0)),
                 str(summary_json.get("evidences_count", 0)),
             ],
         ],

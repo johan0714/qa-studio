@@ -5,13 +5,26 @@ defectos reales y verificables con ruta de archivo y número de línea, sin inve
 """
 
 import ast
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
 
 from app.db.models import FindingKind, FindingSeverity
 
-_SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", ".pytest_cache"}
+_SKIP_DIRS = {
+    ".git",
+    "node_modules",
+    "__pycache__",
+    ".venv",
+    ".venv-linux",
+    "venv",
+    "dist",
+    "build",
+    "storage",
+    ".pytest_cache",
+    ".ruff_cache",
+}
 
 
 @dataclass(frozen=True)
@@ -33,11 +46,14 @@ class AnalyzerIssue:
 
 def _iter_source_files(root: Path, extensions: tuple[str, ...]) -> list[Path]:
     results: list[Path] = []
-    for path in root.rglob("*"):
-        if any(part in _SKIP_DIRS for part in path.parts):
-            continue
-        if path.is_file() and path.suffix.lower() in extensions:
-            results.append(path)
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [
+            d for d in dirnames if d not in _SKIP_DIRS and not d.startswith(".venv")
+        ]
+        for fname in filenames:
+            path = Path(dirpath) / fname
+            if path.suffix.lower() in extensions:
+                results.append(path)
     return sorted(results)
 
 

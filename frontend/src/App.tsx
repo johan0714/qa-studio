@@ -239,7 +239,7 @@ export function App() {
 
           {section === "overview" && (
             <>
-              <section className="overflow-hidden rounded-md border border-slate-200 bg-white">
+              <section className="overflow-x-auto rounded-md border border-slate-200 bg-white">
                 <div className="border-b border-slate-200 px-5 py-3">
                   <h2 className="text-sm font-semibold text-slate-900">Diagnóstico real de componentes</h2>
                 </div>
@@ -343,7 +343,7 @@ export function App() {
           {section === "validation" && <ValidationView user={user} />}
 
           {section === "roadmap" && (
-            <section className="overflow-hidden rounded-md border border-slate-200 bg-white">
+            <section className="overflow-x-auto rounded-md border border-slate-200 bg-white">
               <div className="border-b border-slate-200 px-5 py-3">
                 <h2 className="text-sm font-semibold text-slate-900">Estado de implementación</h2>
               </div>
