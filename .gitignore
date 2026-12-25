@@ -1,0 +1,31 @@
+# Entorno y secretos
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.venv-linux/
+venv/
+.pytest_cache/
+.ruff_cache/
+.env
+.env.*
+!.env.example
+*.db
+*.sqlite3
+
+# Frontend
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+
+# Almacenamiento temporal de evidencias y workspaces
+storage/
+workspaces/
+*.log
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

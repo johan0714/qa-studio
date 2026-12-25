@@ -1,0 +1,35 @@
+{
+  "seed_app_version": "0.1.0",
+  "seeded_bugs": [
+    {
+      "id": "SEED-001",
+      "severity": "critical",
+      "category": "functional",
+      "description": "POST /invoices acepta montos negativos en lugar de devolver HTTP 422."
+    },
+    {
+      "id": "SEED-002",
+      "severity": "high",
+      "category": "calculation",
+      "description": "GET /discounts/calculate suma el descuento al precio en lugar de restarlo."
+    },
+    {
+      "id": "SEED-003",
+      "severity": "critical",
+      "category": "security",
+      "description": "GET /admin/export expone datos administrativos sin exigir autenticación."
+    },
+    {
+      "id": "SEED-004",
+      "severity": "high",
+      "category": "resilience",
+      "description": "GET /items/divide provoca HTTP 500 por división entre cero sin validar."
+    },
+    {
+      "id": "SEED-005",
+      "severity": "medium",
+      "category": "integrity",
+      "description": "POST /customers permite correos duplicados en lugar de rechazar con HTTP 409."
+    }
+  ]
+}

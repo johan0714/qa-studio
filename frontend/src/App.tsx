@@ -1,0 +1,505 @@
+import { useEffect, useState } from "react";
+import {
+  Activity,
+  AlertCircle,
+  CheckCircle2,
+  ClipboardCheck,
+  Database,
+  FileText,
+  FolderGit2,
+  History,
+  Lock,
+  LogOut,
+  RefreshCw,
+  Shield,
+  ShieldAlert,
+  Terminal,
+} from "lucide-react";
+import { api, getStoredToken, setStoredToken } from "./services/api";
+import { AuditsView } from "./features/audits/AuditsView";
+import { FindingsView } from "./features/findings/FindingsView";
+import { HistoryView } from "./features/history/HistoryView";
+import { ProjectsView } from "./features/projects/ProjectsView";
+import { ReportsView } from "./features/reports/ReportsView";
+import { ValidationView } from "./features/validation/ValidationView";
+import type { HealthResponse, SystemStatusResponse, User } from "./types/system";
+
+type SectionId =
+  | "overview"
+  | "projects"
+  | "audits"
+  | "findings"
+  | "reports"
+  | "history"
+  | "validation"
+  | "roadmap"
+  | "account";
+
+const NAV_ITEMS: Array<{
+  id: SectionId;
+  label: string;
+  icon: typeof Activity;
+}> = [
+  { id: "overview", label: "Estado del sistema", icon: Activity },
+  { id: "projects", label: "Proyectos", icon: FolderGit2 },
+  { id: "audits", label: "Auditorías", icon: Terminal },
+  { id: "findings", label: "Hallazgos", icon: ShieldAlert },
+  { id: "reports", label: "Informes", icon: FileText },
+  { id: "history", label: "Historial", icon: History },
+  { id: "validation", label: "Validación auditor", icon: CheckCircle2 },
+  { id: "roadmap", label: "Módulos y alcance", icon: ClipboardCheck },
+  { id: "account", label: "Acceso y sesión", icon: Lock },
+];
+
+const MODULE_ROWS = [
+  { name: "Configuración base y cifrado", milestone: "Hito 0", status: "Implementado" },
+  { name: "Esquema PostgreSQL (SQLAlchemy + Alembic)", milestone: "Hito 0", status: "Implementado" },
+  { name: "Autenticación JWT y roles (RBAC)", milestone: "Hito 0", status: "Implementado" },
+  { name: "Bitácora de auditoría de plataforma", milestone: "Hito 0", status: "Implementado" },
+  { name: "Registro de proyectos y GitHub (solo lectura)", milestone: "Hito 1", status: "Implementado" },
+  { name: "Autodetección de stack y reglas de negocio", milestone: "Hito 1", status: "Implementado" },
+  { name: "Políticas de aislamiento, redactor y runner Linux", milestone: "Hito 2", status: "Implementado" },
+  { name: "Motor de auditoría F1–F4", milestone: "Hito 3", status: "Implementado" },
+  { name: "Ejecución Playwright / Pytest y evidencias", milestone: "Hito 4", status: "Implementado" },
+  { name: "Panel en tiempo real (SSE) y cancelación", milestone: "Hito 5", status: "Implementado" },
+  { name: "Informe final y reglas de dictamen", milestone: "Hito 6", status: "Implementado" },
+  { name: "App de validación con errores sembrados", milestone: "Hito 7", status: "Implementado" },
+  { name: "Exportación PDF de informes", milestone: "Etapa 2", status: "Implementado" },
+  { name: "Historial y comparación de regresión", milestone: "Etapa 2", status: "Implementado" },
+  { name: "AIProvider con sanitizador y consentimiento", milestone: "Etapa 2", status: "Implementado" },
+  { name: "Pausar/Reanudar auditorías y NodeWebAdapter", milestone: "Posterior", status: "Implementado" },
+  { name: "Workers Celery para tareas asíncronas", milestone: "Posterior", status: "Implementado" },
+];
+
+function StatusBadge({ ok, label }: { ok: boolean; label: string }) {
+  return (
+    <span
+      className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-xs font-medium ${
+        ok
+          ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+          : "border-amber-200 bg-amber-50 text-amber-800"
+      }`}
+    >
+      {ok ? <CheckCircle2 className="h-3.5 w-3.5" /> : <AlertCircle className="h-3.5 w-3.5" />}
+      {label}
+    </span>
+  );
+}
+
+export function App() {
+  const [section, setSection] = useState<SectionId>("overview");
+  const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [status, setStatus] = useState<SystemStatusResponse | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loading, setLoading] = useState<boolean>(false);
+
+  const [user, setUser] = useState<User | null>(null);
+  const [authMode, setAuthMode] = useState<"login" | "register">("login");
+  const [email, setEmail] = useState("");
+  const [fullName, setFullName] = useState("");
+  const [password, setPassword] = useState("");
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+
+  async function refreshSystem() {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const [h, s] = await Promise.all([api.getHealth(), api.getSystemStatus()]);
+      setHealth(h);
+      setStatus(s);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : "No se pudo conectar con el backend.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void refreshSystem();
+    if (getStoredToken()) {
+      api
+        .getMe()
+        .then(setUser)
+        .catch(() => {
+          setStoredToken(null);
+          setUser(null);
+        });
+    }
+  }, []);
+
+  async function handleAuthSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setAuthError(null);
+    setAuthBusy(true);
+    try {
+      const res =
+        authMode === "register"
+          ? await api.register(email, fullName, password)
+          : await api.login(email, password);
+      setStoredToken(res.access_token);
+      setUser(res.user);
+      setPassword("");
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : "Error de autenticación.");
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  function handleLogout() {
+    setStoredToken(null);
+    setUser(null);
+  }
+
+  return (
+    <div className="flex min-h-screen bg-slate-50 text-slate-900">
+      <aside className="w-64 shrink-0 border-r border-slate-200 bg-white">
+        <div className="flex h-16 items-center gap-2.5 border-b border-slate-200 px-5">
+          <Shield className="h-5 w-5 text-slate-800" />
+          <div>
+            <div className="text-sm font-semibold tracking-tight text-slate-900">QA Studio</div>
+            <div className="text-[11px] text-slate-500">Laboratorio de auditoría QA</div>
+          </div>
+        </div>
+
+        <nav className="space-y-1 p-3">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = section === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setSection(item.id)}
+                className={`flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-left text-sm font-medium transition-colors ${
+                  active
+                    ? "bg-slate-900 text-white"
+                    : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                }`}
+              >
+                <Icon className="h-4 w-4" />
+                {item.label}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="mt-6 border-t border-slate-200 px-5 py-4 text-xs text-slate-500">
+          <div className="font-medium text-slate-700">Etapa 2</div>
+          <ul className="mt-2 space-y-2">
+            <li className="text-slate-400">Exportación PDF</li>
+            <li className="text-slate-400">Historial y comparación</li>
+          </ul>
+        </div>
+      </aside>
+
+      <div className="flex flex-1 flex-col">
+        <header className="flex h-16 items-center justify-between border-b border-slate-200 bg-white px-6">
+          <div>
+            <h1 className="text-base font-semibold text-slate-900">
+              {section === "overview" && "Estado del sistema"}
+              {section === "projects" && "Proyectos"}
+              {section === "audits" && "Auditorías"}
+              {section === "findings" && "Hallazgos y evidencias"}
+              {section === "reports" && "Informes técnicos"}
+              {section === "history" && "Historial y comparación"}
+              {section === "validation" && "Validación del propio auditor"}
+              {section === "roadmap" && "Módulos y alcance del MVP"}
+              {section === "account" && "Acceso y sesión"}
+            </h1>
+            <p className="text-xs text-slate-500">
+              {status ? `${status.milestone} · entorno: ${status.environment}` : "Verificando plano de control"}
+            </p>
+          </div>
+          <div className="flex items-center gap-3">
+            {user && (
+              <span className="text-xs text-slate-600">
+                {user.email} <span className="font-mono text-slate-400">({user.role})</span>
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => void refreshSystem()}
+              disabled={loading}
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+              Actualizar
+            </button>
+          </div>
+        </header>
+
+        <main className="mx-auto w-full max-w-6xl flex-1 space-y-6 p-6">
+          {loadError && (
+            <div className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+              Error de conexión con el backend: {loadError}
+            </div>
+          )}
+
+          {section === "overview" && (
+            <>
+              <section className="overflow-hidden rounded-md border border-slate-200 bg-white">
+                <div className="border-b border-slate-200 px-5 py-3">
+                  <h2 className="text-sm font-semibold text-slate-900">Diagnóstico real de componentes</h2>
+                </div>
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-slate-200 bg-slate-50 text-xs font-medium uppercase tracking-wide text-slate-500">
+                    <tr>
+                      <th className="px-5 py-2.5">Componente</th>
+                      <th className="px-5 py-2.5">Estado</th>
+                      <th className="px-5 py-2.5">Detalle</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    <tr>
+                      <td className="px-5 py-3 font-medium">API Plano de Control</td>
+                      <td className="px-5 py-3">
+                        <StatusBadge
+                          ok={health?.status === "ok"}
+                          label={health?.status === "ok" ? "Operativo" : "Sin respuesta"}
+                        />
+                      </td>
+                      <td className="px-5 py-3 font-mono text-xs text-slate-600">
+                        {health ? `v${health.version}` : "—"}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="px-5 py-3 font-medium">
+                        <span className="inline-flex items-center gap-1.5">
+                          <Database className="h-3.5 w-3.5 text-slate-500" /> Base de datos
+                        </span>
+                      </td>
+                      <td className="px-5 py-3">
+                        <StatusBadge
+                          ok={health?.database === "ok"}
+                          label={health?.database === "ok" ? "Conectada" : "Error"}
+                        />
+                      </td>
+                      <td className="px-5 py-3 text-xs text-slate-600">
+                        Esquema SQLAlchemy 2.0 + Alembic listo para PostgreSQL 16
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="px-5 py-3 font-medium">Sandbox aislado (Sección 13)</td>
+                      <td className="px-5 py-3">
+                        <StatusBadge
+                          ok={Boolean(status?.sandbox.ready)}
+                          label={status?.sandbox.ready ? "Listo" : "Pendiente (Hito 2)"}
+                        />
+                      </td>
+                      <td className="px-5 py-3 text-xs text-slate-600">
+                        {status
+                          ? `Runtime configurado: ${status.sandbox.configured_runtime} · fallback inseguro: ${
+                              status.sandbox.allow_unsandboxed_dev_runner ? "sí" : "bloqueado"
+                            }`
+                          : "—"}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="px-5 py-3 font-medium">GitHub App</td>
+                      <td className="px-5 py-3">
+                        <StatusBadge
+                          ok={Boolean(status?.github_app.configured)}
+                          label={status?.github_app.configured ? "Configurada" : "Sin credenciales"}
+                        />
+                      </td>
+                      <td className="px-5 py-3 text-xs text-slate-600">
+                        Integración solo lectura planificada para el Hito 1
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="px-5 py-3 font-medium">Proveedor de IA</td>
+                      <td className="px-5 py-3">
+                        <StatusBadge
+                          ok={Boolean(status?.ai_provider.configured)}
+                          label={
+                            status?.ai_provider.configured
+                              ? `Activo (${status.ai_provider.provider})`
+                              : "Desactivado"
+                          }
+                        />
+                      </td>
+                      <td className="px-5 py-3 text-xs text-slate-600">
+                        Requiere sanitización y consentimiento explícito antes de enviar código
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </section>
+            </>
+          )}
+
+          {section === "projects" && <ProjectsView user={user} />}
+
+          {section === "audits" && <AuditsView user={user} />}
+
+          {section === "findings" && <FindingsView user={user} />}
+
+          {section === "reports" && <ReportsView user={user} />}
+
+          {section === "history" && <HistoryView user={user} />}
+
+          {section === "validation" && <ValidationView user={user} />}
+
+          {section === "roadmap" && (
+            <section className="overflow-hidden rounded-md border border-slate-200 bg-white">
+              <div className="border-b border-slate-200 px-5 py-3">
+                <h2 className="text-sm font-semibold text-slate-900">Estado de implementación</h2>
+              </div>
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-slate-200 bg-slate-50 text-xs font-medium uppercase tracking-wide text-slate-500">
+                  <tr>
+                    <th className="px-5 py-2.5">Módulo</th>
+                    <th className="px-5 py-2.5">Hito</th>
+                    <th className="px-5 py-2.5">Estado</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {MODULE_ROWS.map((row) => (
+                    <tr key={row.name}>
+                      <td className="px-5 py-3 font-medium text-slate-800">{row.name}</td>
+                      <td className="px-5 py-3 font-mono text-xs text-slate-500">{row.milestone}</td>
+                      <td className="px-5 py-3">
+                        <StatusBadge ok={row.status === "Implementado"} label={row.status} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </section>
+          )}
+
+          {section === "account" && (
+            <section className="max-w-md rounded-md border border-slate-200 bg-white p-6">
+              {user ? (
+                <div className="space-y-4">
+                  <div className="flex items-center gap-2 text-emerald-700">
+                    <CheckCircle2 className="h-5 w-5" />
+                    <span className="text-sm font-semibold">Sesión activa</span>
+                  </div>
+                  <dl className="space-y-2 border-y border-slate-200 py-3 text-sm">
+                    <div className="flex justify-between">
+                      <dt className="text-slate-500">Nombre</dt>
+                      <dd className="font-medium">{user.full_name}</dd>
+                    </div>
+                    <div className="flex justify-between">
+                      <dt className="text-slate-500">Correo</dt>
+                      <dd className="font-mono text-xs">{user.email}</dd>
+                    </div>
+                    <div className="flex justify-between">
+                      <dt className="text-slate-500">Rol</dt>
+                      <dd className="font-mono text-xs uppercase">{user.role}</dd>
+                    </div>
+                  </dl>
+                  <button
+                    type="button"
+                    onClick={handleLogout}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    <LogOut className="h-4 w-4" />
+                    Cerrar sesión
+                  </button>
+                </div>
+              ) : (
+                <form onSubmit={handleAuthSubmit} className="space-y-4">
+                  <div className="flex gap-2 border-b border-slate-200 pb-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthMode("login");
+                        setAuthError(null);
+                      }}
+                      className={`rounded px-3 py-1.5 text-xs font-medium ${
+                        authMode === "login"
+                          ? "bg-slate-900 text-white"
+                          : "bg-slate-100 text-slate-600"
+                      }`}
+                    >
+                      Iniciar sesión
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthMode("register");
+                        setAuthError(null);
+                      }}
+                      className={`rounded px-3 py-1.5 text-xs font-medium ${
+                        authMode === "register"
+                          ? "bg-slate-900 text-white"
+                          : "bg-slate-100 text-slate-600"
+                      }`}
+                    >
+                      Registrar cuenta
+                    </button>
+                  </div>
+
+                  {authMode === "register" && (
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-slate-700">
+                        Nombre completo
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={fullName}
+                        onChange={(e) => setFullName(e.target.value)}
+                        className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none"
+                      />
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-700">
+                      Correo electrónico
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-700">
+                      Contraseña {authMode === "register" ? "(mínimo 10 caracteres)" : ""}
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      minLength={authMode === "register" ? 10 : 1}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none"
+                    />
+                  </div>
+
+                  {authError && (
+                    <div className="rounded border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                      {authError}
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={authBusy}
+                    className="w-full rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-60"
+                  >
+                    {authBusy
+                      ? "Procesando..."
+                      : authMode === "register"
+                        ? "Crear cuenta"
+                        : "Entrar"}
+                  </button>
+                </form>
+              )}
+            </section>
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}
+export default App;
