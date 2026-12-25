@@ -77,6 +77,16 @@ def explain_finding_plainly(
             "La clave secreta que protege las sesiones de los usuarios tiene un valor fijo escrito en el código. "
             "Si el sistema se publica sin cambiar esa clave, alguien externo podría suplantar sesiones de usuarios."
         )
+    elif "accesible sin autenticación en vivo" in t:
+        core = (
+            f"QA Studio arrancó tu aplicación en vivo y comprobó que cualquier persona SIN iniciar sesión "
+            f"puede entrar a '{functionality_name}' y recibir datos. Es una brecha real de seguridad comprobada."
+        )
+    elif "error http" in t and "en vivo" in t:
+        core = (
+            f"Al arrancar tu aplicación en un entorno de pruebas real y abrir '{functionality_name}', "
+            "el servidor falló con un error interno (500). Un usuario real vería la pantalla rota o un fallo del sistema."
+        )
     elif "sin dependencia de autenticación" in t:
         core = (
             f"Una acción sensible o de borrado ('{functionality_name}') no muestra protección directa de inicio de sesión "

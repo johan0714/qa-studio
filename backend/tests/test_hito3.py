@@ -41,7 +41,7 @@ def test_create_audit_initializes_11_phases_honestly(client: TestClient) -> None
     statuses = {p["phase_number"]: p["status"] for p in body["phases"]}
     assert statuses[1] == "pending"
     assert statuses[6] == "pending"
-    assert statuses[9] == "not_in_scope"
+    assert statuses[9] == "pending"
     assert statuses[10] == "pending"
     assert len(body["events"]) == 1
 

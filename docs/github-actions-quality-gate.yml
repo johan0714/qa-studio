@@ -1,0 +1,32 @@
+# Ejemplo de Quality Gate en GitHub Actions conectado a QA Studio
+# Copia este archivo a `.github/workflows/qa-studio-gate.yml` en tu proyecto objetivo
+# y configura los secretos QA_STUDIO_URL y QA_STUDIO_TOKEN en GitHub.
+name: QA Studio Release Quality Gate
+
+on:
+  pull_request:
+    branches: [main]
+
+jobs:
+  qa-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Consultar Quality Gate en QA Studio
+        env:
+          QA_STUDIO_URL: ${{ secrets.QA_STUDIO_URL }}
+          QA_STUDIO_TOKEN: ${{ secrets.QA_STUDIO_TOKEN }}
+          QA_AUDIT_ID: ${{ vars.LAST_QA_AUDIT_ID }}
+        run: |
+          if [ -z "$QA_STUDIO_URL" ] || [ -z "$QA_AUDIT_ID" ]; then
+            echo "Configura QA_STUDIO_URL, QA_STUDIO_TOKEN y LAST_QA_AUDIT_ID."
+            exit 1
+          fi
+          RESP=$(curl -sS -H "Authorization: Bearer $QA_STUDIO_TOKEN" \
+            "$QA_STUDIO_URL/api/v1/reports/audits/$QA_AUDIT_ID/gate")
+          echo "$RESP"
+          PASSED=$(echo "$RESP" | python3 -c "import sys, json; print(json.load(sys.stdin)['passed'])")
+          if [ "$PASSED" != "True" ]; then
+            echo "Quality Gate RECHAZADO por QA Studio. Corrige los hallazgos antes de publicar."
+            exit 1
+          fi
+          echo "Quality Gate APROBADO."

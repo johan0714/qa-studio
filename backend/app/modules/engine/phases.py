@@ -20,12 +20,7 @@ AUDIT_PHASE_DEFINITIONS: tuple[PhaseDefinition, ...] = (
     PhaseDefinition(6, "Pruebas negativas y de resistencia", True),
     PhaseDefinition(7, "Base de datos", True),
     PhaseDefinition(8, "Seguridad (análisis estático y reglas de app)", True),
-    PhaseDefinition(
-        9,
-        "Rendimiento",
-        False,
-        "Pendiente de habilitar benchmarks de carga, CPU y memoria en entorno dedicado.",
-    ),
+    PhaseDefinition(9, "Rendimiento (latencias HTTP en staging efímero)", True),
     PhaseDefinition(10, "Experiencia de usuario", True),
     PhaseDefinition(11, "Informe y cierre", True),
 )

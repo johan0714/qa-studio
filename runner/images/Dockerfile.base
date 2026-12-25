@@ -1,6 +1,7 @@
 # Imagen base endurecida para el runner aislado de QA Studio (Linux + gVisor)
 # Incluye herramientas QA (pytest, ruff, bandit, httpx) y dependencias comunes Python Web/API
-# sin CLI de Docker ni acceso al sistema anfitrión.
+# para arrancar apps en staging efímero y ejecutar pruebas sin red saliente (--network none).
+# Sin CLI de Docker ni acceso al sistema anfitrión.
 FROM python:3.12-slim-bookworm
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -25,6 +26,11 @@ RUN pip install --no-cache-dir \
     "pyjwt>=2.9.0,<3.0.0" \
     "cryptography>=43.0.0,<45.0.0" \
     "python-multipart>=0.0.9,<1.0.0" \
+    "openpyxl>=3.1.0,<4.0.0" \
+    "reportlab>=4.2.0,<5.0.0" \
+    "jinja2>=3.1.0,<4.0.0" \
+    "redis>=5.0.8,<6.0.0" \
+    "celery>=5.4.0,<6.0.0" \
     && groupadd --gid 65532 qastudio \
     && useradd --uid 65532 --gid 65532 --home-dir /workspace --no-create-home --shell /usr/sbin/nologin qastudio \
     && mkdir -p /workspace /tmp \
@@ -33,4 +39,4 @@ RUN pip install --no-cache-dir \
 WORKDIR /workspace
 USER 65532:65532
 
-CMD ["python", "-c", "print('qa-studio-runner ready (non-root, pytest/ruff/bandit/web-deps)')"]
+CMD ["python", "-c", "print('qa-studio-runner ready (non-root, staging+pytest+bandit)')"]

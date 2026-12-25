@@ -33,6 +33,10 @@ from app.db.models import (
 )
 from app.modules.engine.analyzers import AnalyzerIssue, run_all_static_and_ux_analyzers
 from app.modules.engine.orchestrator import emit_event
+from app.modules.engine.runtime_prober import (
+    SANDBOX_LIVE_PROBE_SCRIPT,
+    parse_live_probe_output,
+)
 from app.modules.evidences.storage import LocalEvidenceStorage
 from app.modules.findings.service import compute_finding_fingerprint, generate_finding_code
 from app.modules.github.router import resolve_token_for_installation
@@ -110,6 +114,7 @@ def run_execution_phases_f5_and_f8(
     p6 = _get_phase(db, audit.id, 6)
     p7 = _get_phase(db, audit.id, 7)
     p8 = _get_phase(db, audit.id, 8)
+    p9 = _get_phase(db, audit.id, 9)
     p10 = _get_phase(db, audit.id, 10)
     # Limpia resultados previos de esta misma auditoría para reflejar exactamente el commit actual
     db.execute(delete(Evidence).where(Evidence.audit_id == audit.id))
@@ -584,6 +589,136 @@ def run_execution_phases_f5_and_f8(
                 "app_security_new": app_sec_created,
             }
             _persist_analyzer_issues(p10, 10, "Experiencia de usuario y brechas funcionales", analyzed[10])
+
+        # --- FASE 9 + STAGING EFÍMERO EN VIVO: arranque real HTTP y métricas p50/p95 dentro de gVisor ---
+        audit.current_phase = 9
+        p9.status = PhaseStatus.running
+        p9.started_at = datetime.now(UTC)
+        emit_event(
+            db,
+            audit.id,
+            9,
+            "phase.started",
+            "Iniciando Fase 9: Arranque en staging efímero, pruebas HTTP en vivo y medición de latencias.",
+        )
+        probe_exec = manager.execute(
+            handle=handle,
+            command=["python", "-c", SANDBOX_LIVE_PROBE_SCRIPT],
+            timeout_seconds=min(60, audit.timeout_seconds),
+            extra_secrets=extra_secrets,
+        )
+        probe = parse_live_probe_output(probe_exec.stdout_redacted, probe_exec.stderr_redacted)
+        if not probe.booted:
+            p9.status = PhaseStatus.skipped
+            p9.finished_at = datetime.now(UTC)
+            p9.summary = {
+                "booted": False,
+                "app_target": probe.app_target,
+                "reason": redact_secrets(probe.boot_error, extra_secrets=extra_secrets)[:500],
+            }
+            emit_event(
+                db,
+                audit.id,
+                9,
+                "phase.skipped",
+                f"Fase 9 omitida: la aplicación no pudo arrancar en staging efímero ({p9.summary['reason'][:160]}).",
+                level="warning",
+            )
+        else:
+            live_issues: list[AnalyzerIssue] = []
+            for err_item in probe.server_errors:
+                live_issues.append(
+                    AnalyzerIssue(
+                        phase_number=5,
+                        module="integracion_http",
+                        functionality_name=f"{err_item.get('method', 'GET')} {err_item.get('path', '')}",
+                        finding_kind=FindingKind.confirmed_bug,
+                        severity=FindingSeverity.critical,
+                        title=f"Error HTTP {err_item.get('status_code')} en vivo al consultar {err_item.get('path')}",
+                        description="Al ejecutar la aplicación en staging aislado y consultar el endpoint, el servidor respondió con un error interno.",
+                        expected_result="Respuesta controlada (< HTTP 500).",
+                        actual_result=f"HTTP {err_item.get('status_code')}: {err_item.get('body_preview', '')}",
+                        repro_steps=f"1. Arrancar {probe.app_target}\n2. Enviar GET {err_item.get('path')}",
+                        technical_log=str(err_item),
+                        probable_cause="Excepción no controlada o dependencia faltante en el endpoint.",
+                        suggested_fix="Revisar el traceback del endpoint y devolver un error controlado o corregir la consulta.",
+                    )
+                )
+            for exp_item in probe.unauthenticated_exposures:
+                live_issues.append(
+                    AnalyzerIssue(
+                        phase_number=8,
+                        module="seguridad_runtime",
+                        functionality_name=f"GET {exp_item.get('path', '')}",
+                        finding_kind=FindingKind.confirmed_bug,
+                        severity=FindingSeverity.critical,
+                        title=f"Endpoint sensible accesible SIN autenticación en vivo: GET {exp_item.get('path')}",
+                        description=(
+                            f"Al consultar `{exp_item.get('path')}` sin cabecera Authorization sobre la aplicación "
+                            "ejecutándose en staging aislado, el servidor devolvió HTTP 200."
+                        ),
+                        expected_result="Rechazar la solicitud sin token con HTTP 401 o 403.",
+                        actual_result=f"HTTP 200 sin credenciales ({exp_item.get('latency_ms')} ms).",
+                        repro_steps=f"1. Arrancar {probe.app_target}\n2. Ejecutar GET {exp_item.get('path')} sin Authorization.",
+                        technical_log=str(exp_item),
+                        probable_cause="Ruta sensible sin protección efectiva de autenticación en tiempo de ejecución.",
+                        suggested_fix="Exigir autenticación (Depends(get_current_user) / require_admin) en esta ruta.",
+                    )
+                )
+
+            if live_issues:
+                _persist_analyzer_issues(p9, 9, "Staging en vivo y rendimiento", live_issues)
+
+            # Registrar evidencia real de métricas de rendimiento F9
+            metrics_blob = storage.save_text(
+                audit_id=str(audit.id),
+                content=str(
+                    {
+                        "app_target": probe.app_target,
+                        "requests_count": probe.requests_count,
+                        "ok_count": probe.ok_count,
+                        "p50_ms": probe.p50_ms,
+                        "p95_ms": probe.p95_ms,
+                        "max_ms": probe.max_ms,
+                        "endpoints": probe.raw_endpoints,
+                    }
+                ),
+                extension="json",
+                extra_secrets=extra_secrets,
+            )
+            db.add(
+                Evidence(
+                    audit_id=audit.id,
+                    evidence_type=EvidenceType.metric,
+                    storage_key=metrics_blob.storage_key,
+                    mime_type="application/json",
+                    size_bytes=metrics_blob.size_bytes,
+                    sha256_hash=metrics_blob.sha256_hash,
+                    is_redacted=True,
+                )
+            )
+            p9.status = PhaseStatus.completed
+            p9.finished_at = datetime.now(UTC)
+            p9.summary = {
+                "booted": True,
+                "app_target": probe.app_target,
+                "requests_count": probe.requests_count,
+                "ok_count": probe.ok_count,
+                "server_errors": len(probe.server_errors),
+                "unauthenticated_exposures": len(probe.unauthenticated_exposures),
+                "p50_ms": probe.p50_ms,
+                "p95_ms": probe.p95_ms,
+                "max_ms": probe.max_ms,
+            }
+            emit_event(
+                db,
+                audit.id,
+                9,
+                "phase.completed",
+                f"Fase 9 completada ({probe.app_target}): {probe.requests_count} peticiones HTTP en vivo, "
+                f"p50={probe.p50_ms}ms, p95={probe.p95_ms}ms, errores 5xx={len(probe.server_errors)}.",
+                payload=p9.summary,
+            )
     finally:
         # Limpieza garantizada del entorno efímero y del directorio temporal
         if tmp_dir is not None:

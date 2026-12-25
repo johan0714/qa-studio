@@ -2,11 +2,11 @@ import re
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db.models import Audit, Project, Report, User, UserRole
+from app.db.models import Audit, AuditVerdict, Project, Report, User, UserRole
 from app.db.session import get_db
 from app.modules.auth.dependencies import get_current_user, require_roles
 from app.modules.evidences.storage import LocalEvidenceStorage
@@ -100,3 +100,34 @@ def download_report_pdf(
             "Cache-Control": "no-store, no-cache, must-revalidate",
         },
     )
+
+
+@router.get("/audits/{audit_id}/gate")
+def evaluate_release_quality_gate(
+    audit_id: uuid.UUID,
+    db: Annotated[Session, Depends(get_db)],
+    _: Annotated[User, Depends(get_current_user)],
+    allow_conditions: Annotated[bool, Query()] = False,
+) -> dict:
+    """Puerta de calidad (Quality Gate) para pipelines CI/CD antes de publicar una versión."""
+    report = db.scalar(select(Report).where(Report.audit_id == audit_id))
+    if report is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No existe informe generado para evaluar el Quality Gate de esta auditoría.",
+        )
+
+    passed = report.verdict == AuditVerdict.approved or (
+        report.verdict == AuditVerdict.approved_with_conditions and allow_conditions
+    )
+
+    return {
+        "audit_id": str(audit_id),
+        "passed": passed,
+        "verdict": report.verdict.value,
+        "allow_conditions": allow_conditions,
+        "open_critical_count": report.open_critical_count,
+        "not_tested_critical_count": report.not_tested_critical_count,
+        "verdict_reason": report.summary_json.get("verdict_reason", ""),
+        "commit_sha": report.summary_json.get("project", {}).get("commit_sha", ""),
+    }
