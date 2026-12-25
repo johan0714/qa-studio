@@ -173,3 +173,34 @@ def test_github_resolve_and_project_detect_mocked(
     assert body["project"]["language"] == "Python"
     assert body["project"]["framework"] == "Django"
     assert body["project"]["is_configured"] is True
+
+
+def test_delete_project_cascades_audits_findings_and_reports(client: TestClient) -> None:
+    admin_headers = _register_and_get_headers(client, "deladmin@qastudio.example")
+    project_id = client.post(
+        "/api/v1/projects",
+        headers=admin_headers,
+        json={"name": "Proyecto Borrable", "repository": "acme/borrable"},
+    ).json()["id"]
+
+    audit_id = client.post(
+        "/api/v1/audits",
+        headers=admin_headers,
+        json={"project_id": project_id},
+    ).json()["audit"]["id"]
+    client.post(
+        "/api/v1/findings",
+        headers=admin_headers,
+        json={
+            "audit_id": audit_id,
+            "module": "core",
+            "title": "Error de prueba",
+            "description": "Debe eliminarse en cascada con el proyecto.",
+        },
+    )
+    client.post(f"/api/v1/reports/audits/{audit_id}/generate", headers=admin_headers)
+
+    deleted = client.delete(f"/api/v1/projects/{project_id}", headers=admin_headers)
+    assert deleted.status_code == 204
+    assert client.get(f"/api/v1/projects/{project_id}", headers=admin_headers).status_code == 404
+    assert client.get(f"/api/v1/audits/{audit_id}", headers=admin_headers).status_code == 404

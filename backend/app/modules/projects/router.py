@@ -3,15 +3,25 @@ from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.core.security import decrypt_secret, encrypt_secret
 from app.db.models import (
+    AIConsentLog,
+    Audit,
+    AuditEvent,
+    AuditPhase,
+    Evidence,
+    Finding,
+    Functionality,
     PlatformAuditLog,
     Project,
     ProjectBusinessRule,
     ProjectEnvVar,
+    Report,
+    TestCase,
+    TestRun,
     User,
     UserRole,
 )
@@ -193,13 +203,28 @@ def delete_project(
     current_user: Annotated[User, Depends(require_roles(UserRole.admin))],
 ) -> None:
     project = _get_project_or_404(db, project_id)
+    audit_ids = list(db.scalars(select(Audit.id).where(Audit.project_id == project.id)).all())
+
+    if audit_ids:
+        db.execute(delete(AIConsentLog).where(AIConsentLog.audit_id.in_(audit_ids)))
+        db.execute(delete(Evidence).where(Evidence.audit_id.in_(audit_ids)))
+        db.execute(delete(Finding).where(Finding.audit_id.in_(audit_ids)))
+        db.execute(delete(TestRun).where(TestRun.audit_id.in_(audit_ids)))
+        db.execute(delete(TestCase).where(TestCase.audit_id.in_(audit_ids)))
+        db.execute(delete(Functionality).where(Functionality.audit_id.in_(audit_ids)))
+        db.execute(delete(AuditEvent).where(AuditEvent.audit_id.in_(audit_ids)))
+        db.execute(delete(AuditPhase).where(AuditPhase.audit_id.in_(audit_ids)))
+        db.execute(delete(Report).where(Report.audit_id.in_(audit_ids)))
+        db.execute(delete(Audit).where(Audit.id.in_(audit_ids)))
+
+    db.execute(delete(Finding).where(Finding.project_id == project.id))
     db.add(
         PlatformAuditLog(
             actor_user_id=current_user.id,
             action="project.delete",
             resource_type="project",
             resource_id=str(project.id),
-            metadata_json={"name": project.name},
+            metadata_json={"name": project.name, "deleted_audits": len(audit_ids)},
         )
     )
     db.delete(project)

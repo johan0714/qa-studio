@@ -1,12 +1,14 @@
 import { useEffect, useState } from "react";
 import { Info, RefreshCw } from "lucide-react";
 import { api } from "../../services/api";
+import type { Audit } from "../../types/audit";
 import type {
   Finding,
   FindingDetail,
   FindingSeverity,
   FindingStatus,
 } from "../../types/finding";
+import type { Project } from "../../types/project";
 import type { User } from "../../types/system";
 
 const SEVERITY_BADGE: Record<FindingSeverity, string> = {
@@ -25,6 +27,10 @@ const STATUS_OPTIONS: Array<{ value: FindingStatus; label: string }> = [
 ];
 
 export function FindingsView({ user }: { user: User | null }) {
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [audits, setAudits] = useState<Audit[]>([]);
+  const [projectFilter, setProjectFilter] = useState("");
+  const [auditFilter, setAuditFilter] = useState("");
   const [findings, setFindings] = useState<Finding[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<FindingDetail | null>(null);
@@ -32,11 +38,23 @@ export function FindingsView({ user }: { user: User | null }) {
   const [statusFilter, setStatusFilter] = useState("");
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!user) return;
+    Promise.all([api.listProjects(), api.listAudits()])
+      .then(([p, a]) => {
+        setProjects(p);
+        setAudits(a);
+      })
+      .catch(() => {});
+  }, [user]);
+
   async function loadFindings() {
     if (!user) return;
     setError(null);
     try {
       const items = await api.listFindings({
+        project_id: projectFilter || undefined,
+        audit_id: auditFilter || undefined,
         severity: severityFilter || undefined,
         status: statusFilter || undefined,
       });
@@ -54,7 +72,7 @@ export function FindingsView({ user }: { user: User | null }) {
 
   useEffect(() => {
     void loadFindings();
-  }, [user, severityFilter, statusFilter]);
+  }, [user, projectFilter, auditFilter, severityFilter, statusFilter]);
 
   useEffect(() => {
     if (selectedId) {
@@ -88,7 +106,36 @@ export function FindingsView({ user }: { user: User | null }) {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={projectFilter}
+            onChange={(e) => {
+              setProjectFilter(e.target.value);
+              setAuditFilter("");
+            }}
+            className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+          >
+            <option value="">Todos los proyectos</option>
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+          <select
+            value={auditFilter}
+            onChange={(e) => setAuditFilter(e.target.value)}
+            className="rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+          >
+            <option value="">Todas las auditorías</option>
+            {audits
+              .filter((a) => !projectFilter || a.project_id === projectFilter)
+              .map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.branch} · {a.commit_sha ? a.commit_sha.slice(0, 7) : a.id.slice(0, 7)}
+                </option>
+              ))}
+          </select>
           <select
             value={severityFilter}
             onChange={(e) => setSeverityFilter(e.target.value)}

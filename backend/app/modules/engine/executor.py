@@ -111,8 +111,14 @@ def run_execution_phases_f5_and_f8(
     p7 = _get_phase(db, audit.id, 7)
     p8 = _get_phase(db, audit.id, 8)
     p10 = _get_phase(db, audit.id, 10)
-    # Limpia ejecuciones previas de la misma auditoría para mantener conteos exactos
+    # Limpia resultados previos de esta misma auditoría para reflejar exactamente el commit actual
+    db.execute(delete(Evidence).where(Evidence.audit_id == audit.id))
+    db.execute(delete(Finding).where(Finding.audit_id == audit.id))
     db.execute(delete(TestRun).where(TestRun.audit_id == audit.id))
+    for fn_row in db.scalars(select(Functionality).where(Functionality.audit_id == audit.id)).all():
+        fn_row.origin = FunctionalityOrigin.code_detected
+        fn_row.result = FunctionalityResult.not_tested
+    db.flush()
     audit.status = AuditStatus.running
     audit.current_phase = 5
     p5.status = PhaseStatus.running

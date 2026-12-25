@@ -175,7 +175,9 @@ class Project(Base):
     business_rules: Mapped[list["ProjectBusinessRule"]] = relationship(
         back_populates="project", cascade="all, delete-orphan"
     )
-    audits: Mapped[list["Audit"]] = relationship(back_populates="project")
+    audits: Mapped[list["Audit"]] = relationship(
+        back_populates="project", cascade="all, delete-orphan"
+    )
 
 
 class ProjectEnvVar(Base):

@@ -153,8 +153,16 @@ export const api = {
     request<AuditDetail>(`/api/v1/audits/${auditId}/pause`, { method: "POST" }),
   resumeAudit: (auditId: string) =>
     request<AuditDetail>(`/api/v1/audits/${auditId}/resume`, { method: "POST" }),
-  listFindings: (params?: { severity?: string; status?: string; finding_kind?: string }) => {
+  listFindings: (params?: {
+    project_id?: string;
+    audit_id?: string;
+    severity?: string;
+    status?: string;
+    finding_kind?: string;
+  }) => {
     const qs = new URLSearchParams();
+    if (params?.project_id) qs.set("project_id", params.project_id);
+    if (params?.audit_id) qs.set("audit_id", params.audit_id);
     if (params?.severity) qs.set("severity", params.severity);
     if (params?.status) qs.set("status", params.status);
     if (params?.finding_kind) qs.set("finding_kind", params.finding_kind);
