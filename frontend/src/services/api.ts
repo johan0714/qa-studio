@@ -199,7 +199,8 @@ export const api = {
     request<AuditReport>(`/api/v1/reports/audits/${auditId}/generate`, { method: "POST" }),
   downloadReportPdf: async (auditId: string): Promise<Blob> => {
     const token = getStoredToken();
-    const res = await fetch(`/api/v1/reports/audits/${auditId}/pdf`, {
+    const res = await fetch(`/api/v1/reports/audits/${auditId}/pdf?t=${Date.now()}`, {
+      cache: "no-store",
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     if (!res.ok) throw new Error(`Error HTTP ${res.status} al exportar PDF.`);

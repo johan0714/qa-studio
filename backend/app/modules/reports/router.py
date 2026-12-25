@@ -1,3 +1,4 @@
+import re
 import uuid
 from typing import Annotated
 
@@ -86,9 +87,16 @@ def download_report_pdf(
     report.pdf_storage_key = blob.storage_key
     db.commit()
 
-    filename = f"qa-studio-report-{str(audit_id)[:8]}.pdf"
+    project_info = report.summary_json.get("project", {})
+    raw_name = str(project_info.get("name") or "proyecto")
+    safe_name = re.sub(r"[^A-Za-z0-9_-]+", "_", raw_name).strip("_") or "proyecto"
+    short_sha = str(project_info.get("commit_sha") or str(audit_id))[:7]
+    filename = f"QA_Studio_{safe_name}_{short_sha}.pdf"
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+        },
     )

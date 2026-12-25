@@ -72,16 +72,22 @@ export function ReportsView({ user }: { user: User | null }) {
     }
   }
 
-  async function handleDownloadPdf(auditId: string) {
+  async function handleDownloadPdf(report: AuditReport) {
     setError(null);
     try {
-      const blob = await api.downloadReportPdf(auditId);
+      const blob = await api.downloadReportPdf(report.audit_id);
+      const safeName =
+        report.summary_json.project.name.replace(/[^A-Za-z0-9_-]+/g, "_").replace(/^_|_$/g, "") ||
+        "proyecto";
+      const shortSha = (report.summary_json.project.commit_sha || report.audit_id).slice(0, 7);
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `qa-studio-report-${auditId.slice(0, 8)}.pdf`;
+      a.download = `QA_Studio_${safeName}_${shortSha}.pdf`;
+      document.body.appendChild(a);
       a.click();
-      URL.revokeObjectURL(url);
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(url), 2000);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Error exportando PDF.");
     }
@@ -133,7 +139,9 @@ export function ReportsView({ user }: { user: User | null }) {
                       key={r.id}
                       onClick={() => setSelectedId(r.id)}
                       className={`cursor-pointer hover:bg-slate-50 ${
-                        r.id === selectedId ? "bg-slate-100" : ""
+                        r.id === selectedId
+                          ? "border-l-4 border-l-slate-900 bg-slate-100"
+                          : "border-l-4 border-l-transparent"
                       }`}
                     >
                       <td className="px-3 py-2.5">
@@ -200,11 +208,11 @@ export function ReportsView({ user }: { user: User | null }) {
                       </button>
                       <button
                         type="button"
-                        onClick={() => void handleDownloadPdf(selected.audit_id)}
+                        onClick={() => void handleDownloadPdf(selected)}
                         className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
                       >
                         <Download className="h-3.5 w-3.5" />
-                        PDF
+                        PDF ({s.project.name})
                       </button>
                     </div>
                   </div>

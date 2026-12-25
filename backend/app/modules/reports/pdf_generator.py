@@ -114,7 +114,7 @@ def render_report_pdf(summary_json: dict) -> bytes:
         elements.append(Paragraph("No se registraron hallazgos en esta auditoría.", body_style))
     else:
         rows = [["Código", "Gravedad", "Estado", "Hallazgo y explicación sencilla"]]
-        for item in items[:50]:
+        for item in items:
             title_txt = escape(str(item.get("title", "")))
             plain_txt = escape(str(item.get("plain_explanation", "")))
             cell_html = f"<b>{title_txt}</b>" + (f"<br/><i>{plain_txt}</i>" if plain_txt else "")
