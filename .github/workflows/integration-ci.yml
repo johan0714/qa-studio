@@ -11,13 +11,14 @@ permissions:
 
 jobs:
   api-and-security-integration:
-    name: API, Auth Bootstrap, Ownership Isolation, Quality Gate & Runner Contract
+    name: API, Bootstrap, Ownership, Quality Gate & Integration Coverage (PostgreSQL 16 + Redis 7)
     runs-on: ubuntu-latest
 
     services:
       postgres:
         image: postgres:16-alpine
         env:
+          # Credenciales efímeras exclusivas para el servicio PostgreSQL de CI; nunca usar en producción
           POSTGRES_USER: qa_studio_int
           POSTGRES_PASSWORD: ci_ephemeral_int_password
           POSTGRES_DB: qa_studio_int
@@ -54,23 +55,49 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e "./backend[dev,postgres]" -r runner/service/requirements.txt
 
+      - name: Audit Python dependencies (pip-audit)
+        run: >-
+          python scripts/check_pip_audit.py
+          --ignore-file .pip-audit-ignore.json
+          --output pip-audit-integration.json
+
       - name: Run migrations on PostgreSQL 16
         working-directory: backend
         env:
+          # Credenciales efímeras del servicio PostgreSQL de CI; nunca usar en producción
           DATABASE_URL: postgresql+psycopg://qa_studio_int:ci_ephemeral_int_password@127.0.0.1:5432/qa_studio_int
           ENVIRONMENT: test
           SECRET_KEY: ci-integration-secret-key-at-least-32-chars
         run: alembic upgrade head
 
-      - name: Run API, Bootstrap, Ownership, Quality Gate & Backend-Runner Integration Suite
+      - name: Run Integration Suite with coverage reporting
         working-directory: backend
         env:
           ENVIRONMENT: test
         run: >-
           pytest -v
+          --cov=app
+          --cov-branch
+          --cov-config=pyproject.toml
+          --cov-report=term-missing
+          --cov-report=xml:coverage-integration.xml
+          --cov-report=html:htmlcov-integration
+          --cov-fail-under=0
           tests/test_admin_bootstrap.py
           tests/test_ownership_isolation.py
           tests/test_quality_gate_hardening.py
           tests/test_runner_separation.py
           tests/test_gvisor_capability.py
           tests/test_runtime_staging_and_gate.py
+
+      - name: Upload integration coverage and pip-audit artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: integration-coverage-and-audit
+          path: |
+            backend/.coverage
+            backend/coverage-integration.xml
+            backend/htmlcov-integration/
+            pip-audit-integration.json
+          if-no-files-found: ignore

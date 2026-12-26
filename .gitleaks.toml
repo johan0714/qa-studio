@@ -1,0 +1,20 @@
+# Configuración de Gitleaks para QA Studio.
+# Extiende todas las reglas por defecto y excluye únicamente valores ficticios documentados
+# en archivos de ejemplo y fixtures de pruebas unitarias.
+
+title = "QA Studio Gitleaks Policy"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Fixtures de pruebas unitarias y plantillas de ejemplo sin secretos reales"
+paths = [
+  '''^infra/env\.example$''',
+  '''^frontend/package-lock\.json$''',
+]
+regexes = [
+  '''ghp_1234567890abcdefghijklmnop''',
+  '''eyJhbGciOiJIUzI1NiJ9\.(abcdef123456|payload)''',
+  '''AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=''',
+]

@@ -258,27 +258,68 @@ En Windows con WSL2 Ubuntu ya configurado (`backend/.venv-linux`), puedes inicia
 
 ---
 
-## 12. Pruebas y verificación local
+## 12. Pruebas, cobertura y seguridad en CI/CD
+
+### Comandos de verificación local
 
 ```bash
-# Backend: lint, seguridad estática y suite completa
+# Backend: lint, cobertura con umbral global >= 75% y módulos críticos
 cd backend
-ruff check app tests ../runner
-bandit -r app -ll -q
+ruff check app tests ../runner ../scripts
 pytest -v
+python ../scripts/check_coverage.py coverage.xml \
+  --global-min 75 --module modules/auth=80 --module modules/sandbox=75 --module modules/reports=80
+python ../scripts/check_pip_audit.py --ignore-file ../.pip-audit-ignore.json --output pip-audit-backend.json
 
-# Runner: pruebas unitarias de políticas y allowlist
-PYTHONPATH=. pytest -v runner/tests/test_runner_unit.py
+# Runner: pruebas unitarias/API con cobertura >= 75% y políticas críticas >= 85%
+cd runner
+pytest -v -m "not gvisor_integration"
+python ../scripts/check_coverage.py coverage.xml \
+  --global-min 75 --module policy.py=85 --module command_policy.py=85 --module auth.py=85 --module redaction.py=85
+python ../scripts/check_pip_audit.py -r service/requirements.txt --ignore-file ../.pip-audit-ignore.json --output pip-audit-runner.json
 
 # Runner: pruebas reales contra Docker + gVisor (solo en host Linux/WSL2 con runsc)
-PYTHONPATH=. QA_REQUIRE_REAL_GVISOR=true pytest -v -m gvisor_integration runner/tests/test_gvisor_integration.py
+cd runner
+QA_REQUIRE_REAL_GVISOR=true pytest -v --no-cov -m gvisor_integration tests/test_gvisor_integration.py
 
-# Frontend: ESLint, TypeScript y compilación de producción
+# Frontend: ESLint, TypeScript, Vitest con umbrales (70/70/60/70), npm audit y build
 cd frontend
 npm run lint
 npm run typecheck
+npm run test:coverage
+npm audit --audit-level=high
 npm run build
 ```
+
+### Política de cobertura (unitaria e integración)
+
+- **Frontend (`frontend/vitest.config.ts`):** proveedor `v8`, reportes `text`, `lcov` y `json-summary`; umbrales bloqueantes en CI: `lines >= 70%`, `functions >= 70%`, `branches >= 60%`, `statements >= 70%`. Artefacto publicado: `frontend-coverage-report`.
+- **Backend (`backend/pyproject.toml`):** `pytest-cov` con `branch = true`, umbral global `>= 75%`, más verificación granular en `scripts/check_coverage.py` para módulos críticos (`modules/auth >= 80%`, `modules/sandbox >= 75%`, `modules/reports >= 80%`). Artefactos: `coverage.xml` y `htmlcov/`.
+- **Runner (`runner/pyproject.toml`):** `pytest-cov` con `branch = true`, umbral global `>= 75%`, y módulos de seguridad críticos (`policy.py`, `command_policy.py`, `auth.py`, `redaction.py`) `>= 85%`.
+- **Integración (`integration-ci.yml`):** mide cobertura de la suite de seguridad e integración en un artefacto separado (`coverage-integration.xml`, `htmlcov-integration/` y `.coverage`) con `--cov-fail-under=0` porque ejecuta un subconjunto focalizado (no toda la suite). Para consolidar localmente cobertura unitaria + integración usa:
+  ```bash
+  cd backend
+  COVERAGE_FILE=.coverage.unit pytest -q --cov=app
+  COVERAGE_FILE=.coverage.int pytest -q --cov=app --cov-fail-under=0 tests/test_admin_bootstrap.py tests/test_ownership_isolation.py
+  coverage combine .coverage.unit .coverage.int
+  coverage report && coverage xml -o coverage-combined.xml
+  ```
+
+### Controles de cadena de suministro, secretos y excepciones auditadas
+
+| Control | Workflow | Frecuencia / Disparo | Criterio de bloqueo |
+| --- | --- | --- | --- |
+| `pip-audit` (`backend` y `runner`) | `backend-ci.yml`, `runner-ci.yml`, `integration-ci.yml`, `security.yml` | Push, PR, semanal (lunes 05:00 UTC) | Falla ante vulnerabilidades conocidas sin excepción vigente o ante excepciones expiradas. |
+| `npm audit --audit-level=high` | `frontend-ci.yml`, `security.yml` | Push, PR, semanal | Falla ante vulnerabilidades `HIGH` o `CRITICAL`. |
+| `Gitleaks` (`.gitleaks.toml`) | `secrets-scan.yml`, `security.yml` | Push, PR, semanal (lunes 04:00 UTC) | Falla ante cualquier secreto/credencial detectado en el historial Git. |
+| `Trivy fs` (`.trivyignore`) | `security.yml` | PR, semanal (lunes 05:00 UTC) | Falla ante vulnerabilidades o malas configuraciones IaC/Docker `HIGH`/`CRITICAL`. |
+| `Dependabot` (`.github/dependabot.yml`) | GitHub nativo | Semanal (lunes 06:00 UTC) | Abre PRs agrupados (minor/patch) para `pip` (`backend/`, `runner/service/`), `npm` (`frontend/`) y `github-actions`. |
+
+**Cómo interpretar fallos y excepcionar falsos positivos de forma auditada:**
+1. **Prioridad siempre:** actualizar la dependencia afectada o corregir la mala configuración reportada.
+2. **Excepción auditada en `pip-audit` (`.pip-audit-ignore.json`):** únicamente si el CVE no aplica al vector de uso o no existe parche todavía, añadir un objeto en `"exemptions"` con `id`, `package`, `justification`, `owner` y `expires_on` (`YYYY-MM-DD`, máximo 30–60 días). `scripts/check_pip_audit.py` **falla automáticamente** si falta justificación o si la fecha expiró.
+3. **Excepción auditada en `Trivy` (`.trivyignore`):** registrar el identificador del hallazgo precedido por comentarios obligatorios con `# Justificación:`, `# Responsable:` y `# Revisar / expira: YYYY-MM-DD`.
+4. **Excepción en `Gitleaks` (`.gitleaks.toml`):** solo para placeholders ficticios en plantillas o fixtures de prueba; nunca excepcionar secretos reales (si un secreto real se filtró, rotarlo inmediatamente y purgar el historial).
 
 ---
 

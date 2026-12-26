@@ -1,0 +1,143 @@
+name: Security & Supply Chain Audit
+
+on:
+  pull_request:
+    branches: [main]
+  schedule:
+    # Todos los lunes a las 05:00 UTC
+    - cron: "0 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  python-dependency-audit:
+    name: Python Dependency Audit (pip-audit)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install backend and audit tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e "./backend[dev,postgres]" pip-audit
+
+      - name: Audit backend Python dependencies
+        run: >-
+          python scripts/check_pip_audit.py
+          --ignore-file .pip-audit-ignore.json
+          --output pip-audit-backend.json
+
+      - name: Audit runner requirements.txt
+        run: >-
+          python scripts/check_pip_audit.py
+          -r runner/service/requirements.txt
+          --ignore-file .pip-audit-ignore.json
+          --output pip-audit-runner.json
+
+      - name: Upload pip-audit reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pip-audit-reports
+          path: |
+            pip-audit-backend.json
+            pip-audit-runner.json
+          if-no-files-found: ignore
+
+  frontend-dependency-audit:
+    name: Frontend Dependency Audit (npm audit)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Run npm audit (fail on HIGH/CRITICAL)
+        working-directory: frontend
+        run: |
+          npm audit --json > npm-audit-frontend.json || true
+          npm audit --audit-level=high
+
+      - name: Upload npm audit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: npm-audit-report
+          path: frontend/npm-audit-frontend.json
+          if-no-files-found: ignore
+
+  secrets-scan:
+    name: Secrets Scan (Gitleaks)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository (full history)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run Gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_CONFIG: .gitleaks.toml
+
+  trivy-fs-scan:
+    name: Trivy Filesystem & IaC Scan (HIGH/CRITICAL)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Generate Trivy SARIF report (non-blocking)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: "fs"
+          scan-ref: "."
+          scanners: "vuln,misconfig,secret"
+          severity: "HIGH,CRITICAL"
+          format: "sarif"
+          output: "trivy-results.sarif"
+          ignore-unfixed: false
+          exit-code: "0"
+
+      - name: Upload Trivy SARIF artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-fs-report
+          path: trivy-results.sarif
+          if-no-files-found: ignore
+
+      - name: Enforce Trivy gate (fail on HIGH/CRITICAL)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: "fs"
+          scan-ref: "."
+          scanners: "vuln,misconfig,secret"
+          severity: "HIGH,CRITICAL"
+          format: "table"
+          exit-code: "1"

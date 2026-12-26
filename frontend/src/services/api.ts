@@ -14,7 +14,7 @@ import type {
 } from "../types/project";
 import type { Audit, AuditDetail } from "../types/audit";
 import type { Finding, FindingDetail, FindingStatus } from "../types/finding";
-import type { AuditProgress, AuditReport } from "../types/report";
+import type { AuditProgress, AuditReport, QualityGateResponse } from "../types/report";
 import type { ValidationRunItem } from "../features/validation/ValidationView";
 import type { AuditComparison, ProjectHistoryItem } from "../features/history/HistoryView";
 
@@ -219,6 +219,8 @@ export const api = {
   listReports: () => request<AuditReport[]>("/api/v1/reports"),
   getReportByAudit: (auditId: string) =>
     request<AuditReport>(`/api/v1/reports/audits/${auditId}`),
+  getQualityGate: (auditId: string) =>
+    request<QualityGateResponse>(`/api/v1/reports/audits/${auditId}/gate`),
   generateReport: (auditId: string) =>
     request<AuditReport>(`/api/v1/reports/audits/${auditId}/generate`, { method: "POST" }),
   downloadReportPdf: async (auditId: string): Promise<Blob> => {

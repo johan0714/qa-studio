@@ -24,6 +24,18 @@ storage/
 workspaces/
 *.log
 
+# Cobertura y reportes de pruebas/seguridad generados en ejecución
+.coverage
+.coverage.*
+coverage.xml
+coverage-*.xml
+htmlcov/
+htmlcov-*/
+frontend/coverage/
+pip-audit-*.json
+npm-audit-*.json
+trivy-*.sarif
+
 # IDE / OS
 .vscode/
 .idea/

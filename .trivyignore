@@ -1,0 +1,8 @@
+# Excepciones auditadas para Trivy (`trivy fs`).
+# Formato obligatorio para cualquier falso positivo o riesgo aceptado temporalmente:
+#   # Justificación: <por qué no aplica o mitigación compensatoria>
+#   # Responsable: <equipo o usuario>
+#   # Revisar / expira: YYYY-MM-DD
+#   CVE-YYYY-NNNNN
+#
+# Actualmente no existen excepciones activas.

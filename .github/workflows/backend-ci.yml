@@ -6,14 +6,18 @@ on:
     paths:
       - "backend/**"
       - "runner/**"
+      - "scripts/**"
       - "validation_app/**"
+      - ".pip-audit-ignore.json"
       - ".github/workflows/backend-ci.yml"
   pull_request:
     branches: [main]
     paths:
       - "backend/**"
       - "runner/**"
+      - "scripts/**"
       - "validation_app/**"
+      - ".pip-audit-ignore.json"
       - ".github/workflows/backend-ci.yml"
 
 permissions:
@@ -21,13 +25,14 @@ permissions:
 
 jobs:
   backend-checks:
-    name: Lint, Migrations, Security & Unit Tests
+    name: Lint, Migrations, Security, pip-audit & Coverage Gate
     runs-on: ubuntu-latest
 
     services:
       postgres:
         image: postgres:16-alpine
         env:
+          # Credenciales efímeras exclusivas para el contenedor de CI; nunca usar en producción
           POSTGRES_USER: qa_studio_ci
           POSTGRES_PASSWORD: ci_ephemeral_password_only
           POSTGRES_DB: qa_studio_ci
@@ -49,7 +54,7 @@ jobs:
           python-version: "3.12"
           cache: "pip"
 
-      - name: Install backend and security dependencies
+      - name: Install backend, coverage and security dependencies
         working-directory: backend
         run: |
           python -m pip install --upgrade pip
@@ -57,11 +62,12 @@ jobs:
 
       - name: Lint with Ruff
         working-directory: backend
-        run: ruff check app tests ../runner/service
+        run: ruff check app tests ../runner ../scripts
 
       - name: Validate application imports
         working-directory: backend
         env:
+          # Clave efímera de CI; nunca usar en producción
           DATABASE_URL: sqlite:///./ci_import_check.db
           ENVIRONMENT: test
           SECRET_KEY: ci-import-check-secret-key-at-least-32-chars
@@ -70,6 +76,7 @@ jobs:
       - name: Verify Alembic migrations against PostgreSQL 16
         working-directory: backend
         env:
+          # Credenciales efímeras del servicio PostgreSQL de CI; nunca usar en producción
           DATABASE_URL: postgresql+psycopg://qa_studio_ci:ci_ephemeral_password_only@127.0.0.1:5432/qa_studio_ci
           ENVIRONMENT: test
           SECRET_KEY: ci-migration-check-secret-key-at-least-32-chars
@@ -81,8 +88,33 @@ jobs:
         working-directory: backend
         run: bandit -r app -ll -q
 
-      - name: Run full backend test suite (Pytest)
+      - name: Audit Python dependencies (pip-audit)
+        run: >-
+          python scripts/check_pip_audit.py
+          --ignore-file .pip-audit-ignore.json
+          --output pip-audit-backend.json
+
+      - name: Run full backend test suite with coverage gate (>= 75%)
         working-directory: backend
         env:
           ENVIRONMENT: test
         run: pytest -q
+
+      - name: Enforce per-module critical coverage thresholds
+        run: >-
+          python scripts/check_coverage.py backend/coverage.xml
+          --global-min 75
+          --module modules/auth=80
+          --module modules/sandbox=75
+          --module modules/reports=80
+
+      - name: Upload backend coverage and pip-audit artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-coverage-and-audit
+          path: |
+            backend/coverage.xml
+            backend/htmlcov/
+            pip-audit-backend.json
+          if-no-files-found: ignore

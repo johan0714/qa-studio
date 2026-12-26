@@ -1,0 +1,12 @@
+{
+  "_comment": "Excepciones auditadas de pip-audit. Cada entrada exige: id, package, justification, owner y expires_on (YYYY-MM-DD). Las entradas vencidas hacen fallar CI.",
+  "exemptions": [
+    {
+      "id": "CVE-2026-137940",
+      "package": "pillow",
+      "justification": "Dependencia transitiva de reportlab; QA Studio genera PDFs de texto/tablas y no invoca PIL.ImageMath con expresiones de usuario. Sin versión fija upstream disponible al 2026-12-26; revisar en 30 días o actualizar Pillow al publicarse parche.",
+      "owner": "qa-studio-security",
+      "expires_on": "2027-01-25"
+    }
+  ]
+}

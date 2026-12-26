@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, CheckCircle2, Download, RefreshCw, XCircle } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Download, RefreshCw, ShieldCheck, XCircle } from "lucide-react";
 import { api } from "../../services/api";
-import type { AuditReport, AuditVerdict } from "../../types/report";
+import type { AuditReport, AuditVerdict, QualityGateResponse } from "../../types/report";
 import type { User } from "../../types/system";
 
 const VERDICT_META: Record<
@@ -28,6 +28,7 @@ const VERDICT_META: Record<
 export function ReportsView({ user }: { user: User | null }) {
   const [reports, setReports] = useState<AuditReport[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [gate, setGate] = useState<QualityGateResponse | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -45,9 +46,30 @@ export function ReportsView({ user }: { user: User | null }) {
     }
   }
 
+  const selected = reports.find((r) => r.id === selectedId) ?? null;
+
   useEffect(() => {
     void loadReports();
   }, [user]);
+
+  useEffect(() => {
+    if (!user || !selected) {
+      setGate(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .getQualityGate(selected.audit_id)
+      .then((res) => {
+        if (!cancelled) setGate(res);
+      })
+      .catch(() => {
+        if (!cancelled) setGate(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user, selected]);
 
   if (!user) {
     return (
@@ -57,14 +79,17 @@ export function ReportsView({ user }: { user: User | null }) {
     );
   }
 
-  const selected = reports.find((r) => r.id === selectedId) ?? null;
-
   async function handleRegenerate(auditId: string) {
     setBusy(true);
     setError(null);
     try {
       const updated = await api.generateReport(auditId);
       setReports((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+      try {
+        setGate(await api.getQualityGate(auditId));
+      } catch {
+        setGate(null);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Error recalculando informe.");
     } finally {
@@ -220,6 +245,37 @@ export function ReportsView({ user }: { user: User | null }) {
                   <div className="rounded border border-slate-200 bg-slate-50 px-3 py-2 text-slate-700">
                     <strong>Motivo del dictamen:</strong> {s.verdict_reason}
                   </div>
+
+                  {gate && (
+                    <div
+                      data-testid="quality-gate-panel"
+                      className={`rounded border px-3 py-2.5 ${
+                        gate.passed
+                          ? "border-emerald-200 bg-emerald-50 text-emerald-900"
+                          : gate.gate_status === "INCOMPLETE"
+                            ? "border-amber-200 bg-amber-50 text-amber-900"
+                            : "border-red-200 bg-red-50 text-red-900"
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 font-semibold">
+                          <ShieldCheck className="h-4 w-4" />
+                          Quality Gate: <span className="font-mono">{gate.gate_status}</span> (
+                          {gate.passed ? "RELEASE PERMITIDO" : "BLOQUEADO"})
+                        </span>
+                        <span className="font-mono text-[11px] opacity-80">
+                          política: {gate.policy_profile} · entorno: {gate.environment}
+                        </span>
+                      </div>
+                      {gate.blocking_reasons.length > 0 && (
+                        <ul className="mt-1.5 list-disc pl-5 text-[11px]">
+                          {gate.blocking_reasons.map((reason) => (
+                            <li key={reason}>{reason}</li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  )}
 
                   <div className="rounded border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
                     {s.disclaimer}

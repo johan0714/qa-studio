@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   frontend-checks:
-    name: ESLint, TypeScript & Production Build
+    name: ESLint, TypeScript, Vitest Coverage, Build & npm audit
     runs-on: ubuntu-latest
 
     steps:
@@ -42,6 +42,22 @@ jobs:
       - name: TypeScript typecheck
         working-directory: frontend
         run: npm run typecheck
+
+      - name: Run Vitest suite with coverage thresholds (70/70/60/70)
+        working-directory: frontend
+        run: npm run test:coverage
+
+      - name: Upload frontend coverage artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-coverage-report
+          path: frontend/coverage/
+          if-no-files-found: ignore
+
+      - name: Audit npm dependencies (fail on HIGH/CRITICAL)
+        working-directory: frontend
+        run: npm audit --audit-level=high
 
       - name: Production build
         working-directory: frontend

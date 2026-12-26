@@ -14,6 +14,8 @@ def test_github_actions_workflows_exist_and_have_no_hardcoded_prod_secrets() -> 
         "frontend-ci.yml",
         "runner-ci.yml",
         "integration-ci.yml",
+        "secrets-scan.yml",
+        "security.yml",
     }
     present = {p.name for p in workflows_dir.glob("*.yml")}
     assert expected.issubset(present)
@@ -24,10 +26,22 @@ def test_github_actions_workflows_exist_and_have_no_hardcoded_prod_secrets() -> 
         assert "ghp_" not in text
         assert "BEGIN RSA PRIVATE KEY" not in text
 
-    # Verificar que el frontend tiene ESLint real configurado
+    # Verificar Dependabot, archivos de políticas de seguridad y scripts de control
+    assert (REPO_ROOT / ".github" / "dependabot.yml").is_file()
+    assert (REPO_ROOT / ".gitleaks.toml").is_file()
+    assert (REPO_ROOT / ".trivyignore").is_file()
+    assert (REPO_ROOT / ".pip-audit-ignore.json").is_file()
+    assert (REPO_ROOT / "scripts" / "check_coverage.py").is_file()
+    assert (REPO_ROOT / "scripts" / "check_pip_audit.py").is_file()
+    assert (REPO_ROOT / "runner" / "pyproject.toml").is_file()
+
+    # Verificar que el frontend tiene ESLint + Vitest configurados
     assert (REPO_ROOT / "frontend" / "eslint.config.js").is_file()
+    assert (REPO_ROOT / "frontend" / "vitest.config.ts").is_file()
+    assert (REPO_ROOT / "frontend" / "src" / "test" / "setup.ts").is_file()
     pkg_text = (REPO_ROOT / "frontend" / "package.json").read_text(encoding="utf-8")
     assert '"lint": "eslint src"' in pkg_text
+    assert '"test:coverage": "vitest run --coverage"' in pkg_text
 
 
 def test_production_compose_separates_backend_from_docker_socket() -> None:

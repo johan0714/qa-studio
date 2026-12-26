@@ -1,5 +1,28 @@
 export type AuditVerdict = "approved" | "approved_with_conditions" | "not_approved";
 
+export type GateStatus = "APPROVED" | "NOT_APPROVED" | "INCOMPLETE";
+
+export interface QualityGateResponse {
+  audit_id: string;
+  passed: boolean;
+  gate_status: GateStatus;
+  verdict: AuditVerdict;
+  policy_profile: "production_strict" | "development_diagnostic";
+  policy_enforced_by: string;
+  environment: string;
+  development_intermediate_state: string | null;
+  client_override_rejected: boolean;
+  open_critical_count: number;
+  open_high_count: number;
+  failed_tests_count: number;
+  infra_error_tests_count: number;
+  unexecuted_tests_count: number;
+  not_tested_critical_count: number;
+  blocking_reasons: string[];
+  verdict_reason: string;
+  commit_sha: string;
+}
+
 export interface AuditProgress {
   audit_id: string;
   status: string;
