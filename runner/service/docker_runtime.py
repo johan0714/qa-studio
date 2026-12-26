@@ -8,6 +8,7 @@ import io
 import json
 import logging
 import platform
+import re
 import shutil
 import subprocess
 import tarfile
@@ -16,7 +17,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import PurePosixPath
 
 from runner.service.command_policy import validate_allowed_command
 from runner.service.config import RunnerSettings, get_runner_settings
@@ -26,6 +27,9 @@ from runner.service.policy import (
     validate_runner_sandbox_spec,
 )
 from runner.service.redaction import redact_runner_output
+
+_WIN_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+_MAX_WORKSPACE_FILES = 10_000
 
 logger = logging.getLogger("qa_studio.runner")
 
@@ -127,13 +131,26 @@ def build_docker_run_args(spec: RunnerSandboxSpec, *, allowed_images: frozenset[
     return args
 
 
-def sanitize_workspace_tar(raw_tar_bytes: bytes, *, max_bytes: int) -> bytes:
-    """Valida y reempaqueta el archivo tar rechazando path traversal, symlinks y dispositivos."""
+def sanitize_workspace_tar(
+    raw_tar_bytes: bytes,
+    *,
+    max_bytes: int,
+    max_files: int = _MAX_WORKSPACE_FILES,
+) -> bytes:
+    """Valida estrictamente (fail-closed) y reempaqueta el archivo tar del workspace.
+
+    Rechaza con `ValueError`:
+    - Archivos vacíos, corruptos o que superen `max_bytes` (comprimido) o `max_bytes * 4` (descomprimido).
+    - Enlaces simbólicos (`SYMTYPE`), enlaces duros (`LNKTYPE`), dispositivos (`CHRTYPE`/`BLKTYPE`) y FIFOs.
+    - Rutas absolutas POSIX/Windows, prefijos de unidad (`C:/...`), backslashes (`\\`), bytes NUL o `..`.
+    - Exceso de archivos regulares (`> max_files`).
+    """
     if not raw_tar_bytes:
         raise ValueError("El archivo tar del workspace está vacío.")
     if len(raw_tar_bytes) > max_bytes:
         raise ValueError(f"El workspace supera el límite permitido ({max_bytes} bytes).")
 
+    max_unpacked = max_bytes * 4
     out_buf = io.BytesIO()
     files_count = 0
     total_unpacked = 0
@@ -143,29 +160,58 @@ def sanitize_workspace_tar(raw_tar_bytes: bytes, *, max_bytes: int) -> bytes:
             tarfile.open(fileobj=out_buf, mode="w") as dst_tf,
         ):
             for member in src_tf.getmembers():
-                if member.issym() or member.islnk() or member.isdev() or member.isfifo():
+                raw_name = member.name
+                if "\x00" in raw_name or "\\" in raw_name:
+                    raise ValueError(f"Ruta de archivo insegura en tar: {raw_name!r}")
+                if member.issym() or member.islnk():
+                    raise ValueError(f"No se permiten enlaces simbólicos ni hardlinks: {raw_name!r}")
+                if member.isdev() or member.ischr() or member.isblk() or member.isfifo():
+                    raise ValueError(f"No se permiten dispositivos especiales ni FIFOs: {raw_name!r}")
+
+                rel = PurePosixPath(raw_name)
+                if (
+                    raw_name.startswith("/")
+                    or rel.is_absolute()
+                    or _WIN_DRIVE_RE.match(raw_name)
+                    or ".." in rel.parts
+                ):
+                    raise ValueError(f"Ruta absoluta o escape de directorio prohibido: {raw_name!r}")
+
+                clean_name = rel.as_posix()
+                if clean_name in {"", "."}:
                     continue
-                rel = Path(member.name)
-                if rel.is_absolute() or ".." in rel.parts:
-                    continue
+
                 if member.isfile():
-                    total_unpacked += member.size
-                    if total_unpacked > max_bytes * 4:
-                        raise ValueError("El contenido descomprimido del workspace supera el límite seguro.")
+                    files_count += 1
+                    if files_count > max_files:
+                        raise ValueError(
+                            f"El workspace supera el límite de archivos permitidos ({max_files})."
+                        )
+                    if member.size < 0 or (total_unpacked + member.size) > max_unpacked:
+                        raise ValueError(
+                            "El contenido descomprimido del workspace supera el límite seguro."
+                        )
                     extracted = src_tf.extractfile(member)
                     if extracted is None:
                         continue
-                    data = extracted.read()
-                    clean = tarfile.TarInfo(name=rel.as_posix())
+                    remaining = max_unpacked - total_unpacked
+                    data = extracted.read(remaining + 1)
+                    if len(data) > remaining:
+                        raise ValueError(
+                            "El contenido descomprimido del workspace supera el límite seguro."
+                        )
+                    total_unpacked += len(data)
+                    clean = tarfile.TarInfo(name=clean_name)
                     clean.size = len(data)
                     clean.mode = 0o644
                     dst_tf.addfile(clean, io.BytesIO(data))
-                    files_count += 1
                 elif member.isdir():
-                    clean_dir = tarfile.TarInfo(name=rel.as_posix())
+                    clean_dir = tarfile.TarInfo(name=clean_name)
                     clean_dir.type = tarfile.DIRTYPE
                     clean_dir.mode = 0o755
                     dst_tf.addfile(clean_dir)
+                else:
+                    raise ValueError(f"Tipo de entrada tar no soportado: {raw_name!r}")
     except tarfile.TarError as exc:
         raise ValueError(f"Archivo tar del workspace inválido o corrupto: {exc}") from exc
 
@@ -427,7 +473,7 @@ class DockerRunnerRuntime:
             "import io, sys, tarfile; "
             "data = sys.stdin.buffer.read(); "
             "tf = tarfile.open(fileobj=io.BytesIO(data), mode='r:'); "
-            "tf.extractall('/workspace')"
+            "tf.extractall('/workspace', filter='data')"
         )
         try:
             proc = subprocess.run(
@@ -438,7 +484,8 @@ class DockerRunnerRuntime:
                 check=False,
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
-            raise RunnerUnavailableError(f"Error copiando workspace al sandbox: {exc}") from exc
+            err_msg = redact_runner_output(str(exc))
+            raise RunnerUnavailableError(f"Error copiando workspace al sandbox: {err_msg}") from exc
 
         if proc.returncode != 0:
             err = redact_runner_output(

@@ -58,6 +58,8 @@ jobs:
 
       - name: Run runner unit & API suite with coverage gate (>= 75%)
         working-directory: runner
+        env:
+          QA_RUNNER_ENV: test
         run: pytest -q -m "not gvisor_integration"
 
       - name: Enforce runner critical security module coverage thresholds
@@ -107,5 +109,6 @@ jobs:
       - name: Run real gVisor sandbox integration tests
         working-directory: runner
         env:
+          QA_RUNNER_ENV: test
           QA_REQUIRE_REAL_GVISOR: "true"
-        run: pytest -v --no-cov -m gvisor_integration tests/test_gvisor_integration.py
+        run: pytest -v -o addopts="" -m gvisor_integration tests/test_gvisor_integration.py

@@ -181,7 +181,7 @@ export function AuditsView({ user }: { user: User | null }) {
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <p className="text-xs text-slate-500">
-          Orquestación de auditorías (F1–F4 en Hito 3). Sin porcentajes ficticios ni fases simuladas.
+          Orquestación de auditorías (F1–F11). Sin porcentajes ficticios ni fases simuladas.
         </p>
         <div className="flex gap-2">
           <button

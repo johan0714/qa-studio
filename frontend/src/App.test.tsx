@@ -161,4 +161,13 @@ describe("App — Estado del sistema, autenticación y bootstrap", () => {
 
     expect(await screen.findByText("Credenciales inválidas.")).toBeInTheDocument();
   });
+
+  it("muestra la matriz honesta de módulos y alcance distinguiendo estados implementados y parciales", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "Módulos y alcance" }));
+    expect(screen.getByText("Estado de implementación")).toBeInTheDocument();
+    expect(screen.getAllByText("Parcial").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("Solo API")).toBeInTheDocument();
+  });
 });

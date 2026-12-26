@@ -53,7 +53,7 @@ jobs:
       - name: Install backend and runner dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e "./backend[dev,postgres]" -r runner/service/requirements.txt
+          pip install -e "./backend[dev,postgres]" -e "./runner[dev]"
 
       - name: Audit Python dependencies (pip-audit)
         run: >-
@@ -67,13 +67,20 @@ jobs:
           # Credenciales efímeras del servicio PostgreSQL de CI; nunca usar en producción
           DATABASE_URL: postgresql+psycopg://qa_studio_int:ci_ephemeral_int_password@127.0.0.1:5432/qa_studio_int
           ENVIRONMENT: test
+          QA_RUNNER_ENV: test
+          ALLOW_UNSANDBOXED_DEV_RUNNER: "false"
           SECRET_KEY: ci-integration-secret-key-at-least-32-chars
         run: alembic upgrade head
 
-      - name: Run Integration Suite with coverage reporting
+      - name: Run Integration Suite against PostgreSQL 16, Redis 7 and Runner HTTP
         working-directory: backend
         env:
+          # Credenciales efímeras de servicios de CI; nunca usar en producción
+          QA_TEST_DATABASE_URL: postgresql+psycopg://qa_studio_int:ci_ephemeral_int_password@127.0.0.1:5432/qa_studio_int
+          QA_TEST_REDIS_URL: redis://127.0.0.1:6379/0
           ENVIRONMENT: test
+          QA_RUNNER_ENV: test
+          ALLOW_UNSANDBOXED_DEV_RUNNER: "false"
         run: >-
           pytest -v
           --cov=app
@@ -83,6 +90,7 @@ jobs:
           --cov-report=xml:coverage-integration.xml
           --cov-report=html:htmlcov-integration
           --cov-fail-under=0
+          tests/test_services_integration.py
           tests/test_admin_bootstrap.py
           tests/test_ownership_isolation.py
           tests/test_quality_gate_hardening.py

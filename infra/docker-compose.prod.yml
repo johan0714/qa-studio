@@ -1,9 +1,13 @@
-# Despliegue de producción de QA Studio (Fase 8).
-# Arquitectura separada:
-#   - `backend` y `worker` (Control Plane): SIN acceso a /var/run/docker.sock.
-#   - `runner` (Data Plane): único servicio con acceso al daemon Docker para lanzar contenedores `--runtime=runsc` (gVisor),
-#     aislado en `runner_net` sin acceso a PostgreSQL, Redis ni volúmenes de evidencias.
-#   - Ningún secreto real se incluye en este archivo; todos deben suministrarse vía `.env.prod` o gestor de secretos.
+# Despliegue de referencia en UN SOLO HOST (Staging / Laboratorio controlado).
+#
+# ADVERTENCIA DE SEGURIDAD (Docker Socket — ver docs/security-model.md):
+#   - Aunque `backend` y `worker` NO montan `/var/run/docker.sock` y `runner` está aislado
+#     en `runner_net`, compartir el mismo daemon Docker de host con `postgres` y `backend`
+#     NO constituye una frontera de aislamiento total frente a un compromiso del contenedor `runner`.
+#   - Para PRODUCCIÓN con repositorios de terceros no confiables, despliega en DOS VMs separadas:
+#       1) Nodo Control Plane (sin Docker socket): `infra/docker-compose.control-plane.prod.yml`
+#       2) Nodo Ejecución desechable (solo Runner + gVisor): `infra/docker-compose.runner.prod.yml`
+#   - Ningún secreto real se incluye en este archivo; suministra todos vía `.env.prod` o vault.
 
 services:
   postgres:
@@ -60,7 +64,7 @@ services:
       dockerfile: runner/service/Dockerfile
     restart: unless-stopped
     environment:
-      RUNNER_ENVIRONMENT: production
+      QA_RUNNER_ENV: production
       RUNNER_API_TOKEN: ${RUNNER_API_TOKEN:?RUNNER_API_TOKEN (>= 32 chars) requerido}
       RUNNER_RUNTIME: ${SANDBOX_RUNTIME:-gvisor}
       RUNNER_ALLOWED_IMAGES: ${RUNNER_ALLOWED_IMAGES:-qa-studio-runner:base}
@@ -70,9 +74,15 @@ services:
       RUNNER_MAX_JOB_TIMEOUT: ${RUNNER_MAX_JOB_TIMEOUT:-1800}
       RUNNER_CAPABILITY_CACHE_TTL_SECONDS: ${RUNNER_CAPABILITY_CACHE_TTL_SECONDS:-30}
     # Único componente autorizado a hablar con el daemon Docker para lanzar contenedores `--runtime=runsc`.
-    # Aislado exclusivamente en `runner_net`: sin acceso a PostgreSQL, Redis ni datos de otros servicios.
+    # En producción multi-host con código no confiable, mover este servicio a una VM independiente
+    # usando `infra/docker-compose.runner.prod.yml`.
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m
+    cap_drop:
+      - ALL
     networks:
       - runner_net
     security_opt:

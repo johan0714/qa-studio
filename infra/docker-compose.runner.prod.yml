@@ -1,0 +1,57 @@
+# Despliegue de Producción — NODO B: VM LINUX DEDICADA DE EJECUCIÓN (Runner + gVisor)
+#
+# FRONTERA DE SEGURIDAD REAL (Sección 13 / Fase 6):
+#   - Desplegar EXCLUSIVAMENTE en una VM Linux desechable independiente, separada
+#     física o virtualmente del nodo Control Plane (PostgreSQL, Redis, Backend).
+#   - Este nodo NO almacena credenciales de base de datos, JWT, Fernet, GitHub App ni evidencias.
+#   - El firewall del host/VPC debe:
+#       1) Permitir tráfico entrante al puerto del Runner SOLO desde la IP privada del Control Plane
+#          (idealmente detrás de proxy TLS/mTLS local en 127.0.0.1:8090).
+#       2) Bloquear toda salida hacia redes internas, PostgreSQL, Redis y metadata cloud (169.254.169.254).
+#   - Cada sandbox efímero se crea con `--runtime=runsc`, `--network none`, `--read-only`,
+#     `--cap-drop ALL`, `no-new-privileges:true`, usuario `65532:65532` y cuotas estrictas.
+
+services:
+  runner:
+    build:
+      context: ..
+      dockerfile: runner/service/Dockerfile
+    restart: unless-stopped
+    environment:
+      QA_RUNNER_ENV: production
+      RUNNER_API_TOKEN: ${RUNNER_API_TOKEN:?RUNNER_API_TOKEN (>= 32 chars) requerido}
+      RUNNER_RUNTIME: ${SANDBOX_RUNTIME:-gvisor}
+      RUNNER_ALLOWED_IMAGES: ${RUNNER_ALLOWED_IMAGES:-qa-studio-runner:base}
+      RUNNER_MAX_CONCURRENT_SANDBOXES: ${RUNNER_MAX_CONCURRENT_SANDBOXES:-4}
+      RUNNER_MAX_WORKSPACE_BYTES: ${RUNNER_MAX_WORKSPACE_BYTES:-52428800}
+      RUNNER_DEFAULT_JOB_TIMEOUT: ${RUNNER_DEFAULT_JOB_TIMEOUT:-120}
+      RUNNER_MAX_JOB_TIMEOUT: ${RUNNER_MAX_JOB_TIMEOUT:-1800}
+      RUNNER_CAPABILITY_CACHE_TTL_SECONDS: ${RUNNER_CAPABILITY_CACHE_TTL_SECONDS:-30}
+    ports:
+      # Enlazar únicamente a interfaz local (detrás de TLS/mTLS) o interfaz privada VPN/VPC; nunca 0.0.0.0 público.
+      - "${RUNNER_BIND_IP:-127.0.0.1}:${RUNNER_PORT:-8090}:8090"
+    volumes:
+      # Aceptable únicamente porque esta VM dedicada no aloja PostgreSQL, Redis ni secretos del Control Plane.
+      - /var/run/docker.sock:/var/run/docker.sock
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 1024M
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8090/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"

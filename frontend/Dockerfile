@@ -1,5 +1,5 @@
-# Etapa 1: compilación de producción Vite + TypeScript
-FROM node:20-alpine AS builder
+# Etapa 1: compilación de producción Vite + TypeScript (Node 24 LTS compatible con Vitest 5 / jsdom 31)
+FROM node:24-alpine AS builder
 
 WORKDIR /src
 COPY frontend/package.json frontend/package-lock.json ./

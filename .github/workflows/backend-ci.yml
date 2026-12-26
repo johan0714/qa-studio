@@ -98,6 +98,8 @@ jobs:
         working-directory: backend
         env:
           ENVIRONMENT: test
+          QA_RUNNER_ENV: test
+          ALLOW_UNSANDBOXED_DEV_RUNNER: "false"
         run: pytest -q
 
       - name: Enforce per-module critical coverage thresholds

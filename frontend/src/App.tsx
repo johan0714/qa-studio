@@ -57,23 +57,90 @@ const NAV_ITEMS: Array<{
 ];
 
 const MODULE_ROWS = [
-  { name: "Configuración base y cifrado", milestone: "Hito 0", status: "Implementado" },
-  { name: "Esquema PostgreSQL (SQLAlchemy + Alembic)", milestone: "Hito 0", status: "Implementado" },
-  { name: "Autenticación JWT y roles (RBAC)", milestone: "Hito 0", status: "Implementado" },
-  { name: "Bitácora de auditoría de plataforma", milestone: "Hito 0", status: "Implementado" },
-  { name: "Registro de proyectos y GitHub (solo lectura)", milestone: "Hito 1", status: "Implementado" },
-  { name: "Autodetección de stack y reglas de negocio", milestone: "Hito 1", status: "Implementado" },
-  { name: "Políticas de aislamiento, redactor y runner Linux", milestone: "Hito 2", status: "Implementado" },
-  { name: "Motor de auditoría F1–F4", milestone: "Hito 3", status: "Implementado" },
-  { name: "Ejecución Playwright / Pytest y evidencias", milestone: "Hito 4", status: "Implementado" },
-  { name: "Panel en tiempo real (SSE) y cancelación", milestone: "Hito 5", status: "Implementado" },
-  { name: "Informe final y reglas de dictamen", milestone: "Hito 6", status: "Implementado" },
-  { name: "App de validación con errores sembrados", milestone: "Hito 7", status: "Implementado" },
-  { name: "Exportación PDF de informes", milestone: "Etapa 2", status: "Implementado" },
-  { name: "Historial y comparación de regresión", milestone: "Etapa 2", status: "Implementado" },
-  { name: "AIProvider con sanitizador y consentimiento", milestone: "Etapa 2", status: "Implementado" },
-  { name: "Pausar/Reanudar auditorías y NodeWebAdapter", milestone: "Posterior", status: "Implementado" },
-  { name: "Workers Celery para tareas asíncronas", milestone: "Posterior", status: "Implementado" },
+  {
+    name: "Configuración base y cifrado Fernet",
+    milestone: "Hito 0",
+    status: "Implementado",
+    detail: "Secretos validados en arranque; variables de proyecto cifradas en BD",
+  },
+  {
+    name: "Esquema PostgreSQL (SQLAlchemy 2.0 + Alembic)",
+    milestone: "Hito 0",
+    status: "Implementado",
+    detail: "Migraciones versionadas; owner_id NOT NULL con recuperación auditable",
+  },
+  {
+    name: "Autenticación JWT, Bootstrap atómico y RBAC",
+    milestone: "Hito 0",
+    status: "Implementado",
+    detail: "Registro público cerrado; administración de usuarios desde UI",
+  },
+  {
+    name: "Bitácora de auditoría de plataforma",
+    milestone: "Hito 0",
+    status: "Implementado",
+    detail: "Eventos de seguridad persistidos sin contraseñas ni tokens",
+  },
+  {
+    name: "Registro de proyectos y GitHub (solo lectura)",
+    milestone: "Hito 1",
+    status: "Implementado",
+    detail: "Repos públicos por URL; repos privados requieren configurar GitHub App",
+  },
+  {
+    name: "Autodetección de stack y reglas de negocio",
+    milestone: "Hito 1",
+    status: "Implementado",
+    detail: "PythonWebAdapter y NodeWebAdapter con confirmación obligatoria de reglas",
+  },
+  {
+    name: "Runner aislado independiente (gVisor + allowlist + TAR fail-closed)",
+    milestone: "Hito 2",
+    status: "Implementado",
+    detail: "Servicio separado del Control Plane; ejecución real requiere VM Linux + runsc",
+  },
+  {
+    name: "Motor de auditoría F1–F11 y evidencias SHA-256",
+    milestone: "Hitos 3–4",
+    status: "Implementado",
+    detail: "F1–F4 planificación, F5–F10 pruebas aisladas y análisis estático/UX, F11 cierre",
+  },
+  {
+    name: "Panel de seguimiento, logs y cancelación / pausa",
+    milestone: "Hito 5",
+    status: "Parcial",
+    detail: "Progreso real y descarga de logs en UI; stream SSE disponible en API (/events/stream)",
+  },
+  {
+    name: "Informe final, PDF y Quality Gate por entorno",
+    milestone: "Hito 6 / Etapa 2",
+    status: "Implementado",
+    detail: "Dictamen determinista en servidor (sin aprobación falsa con allow_conditions)",
+  },
+  {
+    name: "App de validación con errores sembrados (5 bugs)",
+    milestone: "Hito 7",
+    status: "Implementado",
+    detail: "Mide TP, FN y FP contra validation_app/seeded_bugs.json",
+  },
+  {
+    name: "Historial y comparación de regresión",
+    milestone: "Etapa 2",
+    status: "Implementado",
+    detail: "Comparación entre auditorías del mismo proyecto",
+  },
+  {
+    name: "AIProvider con sanitizador y registro de consentimiento",
+    milestone: "Etapa 2",
+    status: "Solo API",
+    detail: "Endpoints /api/v1/ai/* implementados; desactivado por defecto y sin vista UI propia",
+  },
+  {
+    name: "Workers Celery para ejecución asíncrona",
+    milestone: "Posterior",
+    status: "Parcial",
+    detail: "Tareas y servicio worker definidos en Compose; la UI invoca ejecución HTTP directa por defecto",
+  },
 ];
 
 function StatusBadge({ ok, label }: { ok: boolean; label: string }) {
@@ -353,7 +420,7 @@ export function App() {
                         />
                       </td>
                       <td className="px-5 py-3 text-xs text-slate-600">
-                        Integración solo lectura planificada para el Hito 1
+                        Repositorios públicos por URL; repositorios privados requieren configurar GitHub App (solo lectura)
                       </td>
                     </tr>
                     <tr>
@@ -400,9 +467,10 @@ export function App() {
               <table className="w-full text-left text-sm">
                 <thead className="border-b border-slate-200 bg-slate-50 text-xs font-medium uppercase tracking-wide text-slate-500">
                   <tr>
-                    <th className="px-5 py-2.5">Módulo</th>
-                    <th className="px-5 py-2.5">Hito</th>
-                    <th className="px-5 py-2.5">Estado</th>
+                    <th scope="col" className="px-5 py-2.5">Módulo</th>
+                    <th scope="col" className="px-5 py-2.5">Hito</th>
+                    <th scope="col" className="px-5 py-2.5">Estado real</th>
+                    <th scope="col" className="px-5 py-2.5">Alcance y limitaciones</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
@@ -413,6 +481,7 @@ export function App() {
                       <td className="px-5 py-3">
                         <StatusBadge ok={row.status === "Implementado"} label={row.status} />
                       </td>
+                      <td className="px-5 py-3 text-xs text-slate-600">{row.detail}</td>
                     </tr>
                   ))}
                 </tbody>

@@ -97,6 +97,10 @@ class RemoteRunnerSandboxManager:
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self._api_token}"}
 
+    def _redact(self, text: str, extra: tuple[str, ...] = ()) -> str:
+        secrets_tuple = (self._api_token, *extra) if self._api_token else extra
+        return redact_secrets(text, extra_secrets=secrets_tuple)
+
     def _request(
         self,
         method: str,
@@ -157,12 +161,12 @@ class RemoteRunnerSandboxManager:
             )
         except httpx.HTTPError as exc:
             return build_unconfigured_capability(
-                f"No se pudo conectar con el servicio Runner aislado: {redact_secrets(str(exc))[:240]}",
+                f"No se pudo conectar con el servicio Runner aislado: {self._redact(str(exc))[:240]}",
                 runner_configured=True,
             )
 
         if resp.status_code != 200:
-            detail = redact_secrets(resp.text[:240])
+            detail = self._redact(resp.text[:240])
             return build_unconfigured_capability(
                 f"El servicio Runner rechazó la consulta de capacidad (HTTP {resp.status_code}): {detail}",
                 runner_configured=True,
@@ -230,13 +234,13 @@ class RemoteRunnerSandboxManager:
             resp = self._request("POST", "/v1/sandboxes", json_body=payload, timeout=45.0)
         except httpx.HTTPError as exc:
             raise SandboxUnavailableError(
-                f"Error de conexión con el servicio Runner: {redact_secrets(str(exc))[:240]}"
+                f"Error de conexión con el servicio Runner: {self._redact(str(exc))[:240]}"
             ) from exc
 
         if resp.status_code == 400:
             raise SandboxPolicyViolationError(resp.json().get("detail", "Política de sandbox rechazada."))
         if resp.status_code != 201:
-            detail = redact_secrets(resp.text[:300])
+            detail = self._redact(resp.text[:300])
             raise SandboxUnavailableError(
                 f"El servicio Runner rechazó la creación del sandbox (HTTP {resp.status_code}): {detail}"
             )
@@ -261,11 +265,11 @@ class RemoteRunnerSandboxManager:
             )
         except httpx.HTTPError as exc:
             raise SandboxUnavailableError(
-                f"Error enviando código al runner aislado: {redact_secrets(str(exc))[:240]}"
+                f"Error enviando código al runner aislado: {self._redact(str(exc))[:240]}"
             ) from exc
 
         if resp.status_code != 200:
-            detail = redact_secrets(resp.text[:300])
+            detail = self._redact(resp.text[:300])
             raise SandboxUnavailableError(
                 f"El runner no pudo cargar el workspace aislado (HTTP {resp.status_code}): {detail}"
             )
@@ -311,13 +315,13 @@ class RemoteRunnerSandboxManager:
             )
         except httpx.HTTPError as exc:
             raise SandboxUnavailableError(
-                f"Error ejecutando trabajo en runner aislado: {redact_secrets(str(exc))[:240]}"
+                f"Error ejecutando trabajo en runner aislado: {self._redact(str(exc))[:240]}"
             ) from exc
 
         if resp.status_code == 400:
             raise SandboxPolicyViolationError(resp.json().get("detail", "Comando rechazado por el runner."))
         if resp.status_code != 201:
-            detail = redact_secrets(resp.text[:300])
+            detail = self._redact(resp.text[:300])
             raise SandboxUnavailableError(
                 f"Error del runner al ejecutar trabajo (HTTP {resp.status_code}): {detail}"
             )
@@ -341,12 +345,8 @@ class RemoteRunnerSandboxManager:
         )
         return SandboxExecResult(
             exit_code=int(data["exit_code"]) if data.get("exit_code") is not None else 1,
-            stdout_redacted=redact_secrets(
-                str(data.get("stdout_redacted") or ""), extra_secrets=extra_secrets
-            ),
-            stderr_redacted=redact_secrets(
-                str(data.get("stderr_redacted") or ""), extra_secrets=extra_secrets
-            ),
+            stdout_redacted=self._redact(str(data.get("stdout_redacted") or ""), extra_secrets),
+            stderr_redacted=self._redact(str(data.get("stderr_redacted") or ""), extra_secrets),
             duration_ms=int(data.get("duration_ms") or 0),
             timed_out=bool(data.get("timed_out", False)),
         )
@@ -357,7 +357,9 @@ class RemoteRunnerSandboxManager:
         try:
             resp = self._request("GET", f"/v1/jobs/{job_id}", timeout=20.0)
         except httpx.HTTPError as exc:
-            raise SandboxUnavailableError(f"Error consultando trabajo en runner: {exc}") from exc
+            raise SandboxUnavailableError(
+                f"Error consultando trabajo en runner: {self._redact(str(exc))[:240]}"
+            ) from exc
         if resp.status_code != 200:
             raise SandboxUnavailableError(
                 f"No se pudo consultar el trabajo '{job_id}' (HTTP {resp.status_code})."
@@ -370,7 +372,9 @@ class RemoteRunnerSandboxManager:
         try:
             resp = self._request("POST", f"/v1/jobs/{job_id}/cancel", timeout=30.0)
         except httpx.HTTPError as exc:
-            raise SandboxUnavailableError(f"Error cancelando trabajo en runner: {exc}") from exc
+            raise SandboxUnavailableError(
+                f"Error cancelando trabajo en runner: {self._redact(str(exc))[:240]}"
+            ) from exc
         if resp.status_code != 200:
             raise SandboxUnavailableError(
                 f"No se pudo cancelar el trabajo '{job_id}' (HTTP {resp.status_code})."

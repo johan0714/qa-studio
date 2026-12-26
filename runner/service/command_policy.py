@@ -5,13 +5,19 @@ import re
 from runner.service.policy import RunnerPolicyViolationError
 
 _SAFE_REL_PATH_RE = re.compile(r"^[A-Za-z0-9._/\-:]+$")
+_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
 _SAFE_FILTER_RE = re.compile(r"^[A-Za-z0-9 _\-.:]+$")
-_SHELL_META_CHARS = set(";&|`$><\n\r\x00")
+_SHELL_META_CHARS = set(";&|`$><\n\r\x00\\")
 
 
 def _validate_rel_target(value: str) -> str:
     cleaned = value.strip()
-    if not cleaned or cleaned.startswith(("-", "/")) or ".." in cleaned.split("/"):
+    if (
+        not cleaned
+        or cleaned.startswith(("-", "/"))
+        or _DRIVE_PREFIX_RE.match(cleaned)
+        or ".." in cleaned.replace("::", "/").split("/")
+    ):
         raise RunnerPolicyViolationError(f"Ruta de objetivo no permitida: {value!r}")
     if any(ch in _SHELL_META_CHARS for ch in cleaned) or not _SAFE_REL_PATH_RE.match(cleaned):
         raise RunnerPolicyViolationError(f"Caracteres no permitidos en ruta de prueba: {value!r}")
@@ -37,7 +43,7 @@ def validate_allowed_command(command: list[str]) -> list[str]:
 
     head = command[0]
 
-    # 1. Pytest: pytest [-q|-v] [-k <expr>] [<rel_test_path>]
+    # 1. Pytest: pytest [-q|-v|-s|--tb=short|--tb=no] [-k <expr>] [<rel_test_path>]
     if head == "pytest":
         normalized = ["pytest"]
         idx = 1
