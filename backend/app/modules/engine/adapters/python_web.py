@@ -4,6 +4,8 @@ from app.db.models import ProjectBusinessRule, TestRunnerType
 from app.modules.engine.adapters.base import (
     DiscoveredFunctionality,
     PlannedTestCase,
+    is_runnable_test_file,
+    is_test_file,
     match_specific_test_files,
 )
 
@@ -17,30 +19,25 @@ class PythonWebAdapter:
 
     def analyze_architecture(self, files: list[str]) -> dict:
         normalized = [f.replace("\\", "/") for f in files]
+        source_files = [f for f in normalized if not is_test_file(f)]
         routers = [
             f
-            for f in normalized
+            for f in source_files
             if f.endswith(".py")
             and any(k in f.lower() for k in ("router", "routes", "views", "endpoints", "main.py"))
         ]
         models = [
             f
-            for f in normalized
+            for f in source_files
             if f.endswith(".py") and any(k in f.lower() for k in ("model", "schema", "migration"))
         ]
         frontend_pages = [
             f
-            for f in normalized
+            for f in source_files
             if f.endswith((".tsx", ".jsx"))
             and any(k in f.lower() for k in ("page", "view", "app.tsx", "features/"))
         ]
-        existing_tests = [
-            f
-            for f in normalized
-            if "/tests/" in f.lower()
-            or f.lower().startswith("tests/")
-            or f.lower().endswith(("_test.py", ".spec.ts", ".test.tsx"))
-        ]
+        existing_tests = [f for f in normalized if is_runnable_test_file(f)]
         return {
             "adapter": self.name,
             "total_files": len(normalized),

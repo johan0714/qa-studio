@@ -16,8 +16,8 @@ powershell -NoProfile -Command "if ((Test-NetConnection -ComputerName 127.0.0.1 
 if %errorlevel%==0 (
     echo [OK] Backend ya esta activo en http://127.0.0.1:8010
 ) else (
-    echo [1/2] Iniciando Backend en Ubuntu (WSL2 + gVisor, solo 127.0.0.1:8010)...
-    start "QA Studio - Backend (Ubuntu gVisor)" /D "%BACKEND_DIR%" wsl.exe -d Ubuntu --cd "%BACKEND_DIR%" -- bash -c "source .venv-linux/bin/activate && uvicorn app.main:app --reload --host 127.0.0.1 --port 8010; echo ''; read -p 'Backend detenido. Presiona Enter para cerrar...'"
+    echo [1/2] Aplicando migraciones y arrancando Backend en Ubuntu (WSL2 + gVisor, solo 127.0.0.1:8010)...
+    start "QA Studio - Backend (Ubuntu gVisor)" /D "%BACKEND_DIR%" wsl.exe -d Ubuntu --cd "%BACKEND_DIR%" -- bash -c "source .venv-linux/bin/activate && alembic upgrade head && uvicorn app.main:app --reload --host 127.0.0.1 --port 8010; echo ''; read -p 'Backend detenido. Presiona Enter para cerrar...'"
 )
 
 powershell -NoProfile -Command "if ((Test-NetConnection -ComputerName 127.0.0.1 -Port 5199 -WarningAction SilentlyContinue).TcpTestSucceeded) { exit 0 } else { exit 1 }"

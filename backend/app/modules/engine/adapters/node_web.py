@@ -4,6 +4,8 @@ from app.db.models import ProjectBusinessRule, TestRunnerType
 from app.modules.engine.adapters.base import (
     DiscoveredFunctionality,
     PlannedTestCase,
+    is_runnable_test_file,
+    is_test_file,
     match_specific_test_files,
 )
 
@@ -18,23 +20,20 @@ class NodeWebAdapter:
 
     def analyze_architecture(self, files: list[str]) -> dict:
         normalized = [f.replace("\\", "/") for f in files]
+        source_files = [f for f in normalized if not is_test_file(f)]
         api_routes = [
             f
-            for f in normalized
+            for f in source_files
             if f.endswith((".ts", ".js"))
             and any(k in f.lower() for k in ("routes/", "controllers/", "/api/", "server."))
         ]
         pages = [
             f
-            for f in normalized
+            for f in source_files
             if f.endswith((".tsx", ".jsx"))
             and any(k in f.lower() for k in ("pages/", "app/", "views/", "features/", "app.tsx"))
         ]
-        tests = [
-            f
-            for f in normalized
-            if f.lower().endswith((".spec.ts", ".spec.tsx", ".test.ts", ".test.tsx", ".test.js"))
-        ]
+        tests = [f for f in normalized if is_runnable_test_file(f)]
         return {
             "adapter": self.name,
             "total_files": len(normalized),

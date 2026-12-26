@@ -19,6 +19,13 @@ from app.modules.auth.schemas import (
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
+@router.get("/registration-status")
+def get_registration_status(db: Annotated[Session, Depends(get_db)]) -> dict:
+    """Informa si el registro público inicial sigue abierto (solo cuando aún no hay usuarios)."""
+    total_users = db.scalar(select(func.count(User.id))) or 0
+    return {"public_registration_open": total_users == 0}
+
+
 @router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
 def register(
     payload: UserRegisterRequest,

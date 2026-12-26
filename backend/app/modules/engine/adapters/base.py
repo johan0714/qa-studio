@@ -11,6 +11,7 @@ _GENERIC_NAME_TOKENS = {
     "backend",
     "frontend",
     "router",
+    "routers",
     "routes",
     "route",
     "views",
@@ -19,20 +20,62 @@ _GENERIC_NAME_TOKENS = {
     "endpoint",
     "controller",
     "controllers",
+    "handler",
+    "handlers",
+    "service",
+    "services",
+    "module",
+    "modules",
+    "model",
+    "models",
+    "schema",
+    "schemas",
+    "blueprint",
+    "blueprints",
+    "resource",
+    "resources",
     "main",
     "index",
     "server",
+    "client",
+    "web",
+    "http",
+    "rest",
     "page",
     "pages",
+    "screen",
+    "screens",
+    "layout",
+    "layouts",
     "component",
     "components",
+    "container",
+    "containers",
+    "widget",
+    "widgets",
     "feature",
     "features",
+    "hook",
+    "hooks",
+    "store",
+    "state",
     "core",
+    "base",
+    "default",
     "general",
     "common",
     "shared",
     "utils",
+    "helper",
+    "helpers",
+    "lib",
+    "pkg",
+    "internal",
+    "domain",
+    "infra",
+    "infrastructure",
+    "application",
+    "presentation",
     "test",
     "tests",
     "spec",
@@ -46,6 +89,53 @@ _GENERIC_NAME_TOKENS = {
     "js",
     "jsx",
 }
+
+_TEST_DIR_SEGMENTS = {
+    "test",
+    "tests",
+    "__tests__",
+    "spec",
+    "specs",
+    "e2e",
+    "cypress",
+    "playwright",
+}
+
+_TEST_FILE_SUFFIXES = (
+    "_test.py",
+    ".test.ts",
+    ".test.tsx",
+    ".test.js",
+    ".test.jsx",
+    ".spec.ts",
+    ".spec.tsx",
+    ".spec.js",
+    ".spec.jsx",
+)
+
+
+def is_test_file(path: str) -> bool:
+    """Detecta si una ruta corresponde a un archivo de prueba (para excluirla de funcionalidades)."""
+    norm = path.replace("\\", "/").lower()
+    parts = [p for p in norm.split("/") if p]
+    if not parts:
+        return False
+    basename = parts[-1]
+    parent_dirs = set(parts[:-1])
+    if parent_dirs & _TEST_DIR_SEGMENTS:
+        return True
+    if basename.startswith("test_") or basename == "conftest.py":
+        return True
+    return basename.endswith(_TEST_FILE_SUFFIXES)
+
+
+def is_runnable_test_file(path: str) -> bool:
+    """Devuelve True para archivos de prueba ejecutables (excluyendo helpers como conftest.py)."""
+    norm = path.replace("\\", "/").lower()
+    basename = norm.rsplit("/", 1)[-1]
+    if basename in {"conftest.py", "__init__.py"}:
+        return False
+    return is_test_file(path)
 
 
 def _extract_specific_tokens(*raw_parts: str) -> set[str]:
@@ -63,8 +153,15 @@ def match_specific_test_files(
     existing_test_files: list[str],
     allowed_extensions: tuple[str, ...],
 ) -> tuple[str, ...]:
-    """Empareja solo archivos de prueba que apunten explícitamente al módulo/recurso de la función."""
-    fn_tokens = _extract_specific_tokens(module, stem)
+    """Empareja solo archivos de prueba que apunten al archivo o recurso específico de la función.
+
+    Nunca empareja por nombres de carpetas genéricas (como `routers`, `views`, `pages`, `modules`).
+    Si el archivo fuente tiene nombre propio (ej. `orders.py`, `invoices.py`), exige coincidencia
+    con ese recurso y no con la carpeta contenedora. Solo recurre al nombre de carpeta `module`
+    cuando el archivo fuente tiene nombre genérico (ej. `orders/router.py`).
+    """
+    stem_tokens = _extract_specific_tokens(stem)
+    fn_tokens = stem_tokens if stem_tokens else _extract_specific_tokens(module)
     if not fn_tokens:
         return ()
 
@@ -77,7 +174,8 @@ def match_specific_test_files(
         parts = norm.split("/")
         basename = parts[-1]
         parent = parts[-2] if len(parts) >= 2 else ""
-        test_tokens = _extract_specific_tokens(basename, parent)
+        file_tokens = _extract_specific_tokens(basename)
+        test_tokens = file_tokens if file_tokens else _extract_specific_tokens(parent)
         if fn_tokens & test_tokens:
             matched.append(norm)
     return tuple(matched)

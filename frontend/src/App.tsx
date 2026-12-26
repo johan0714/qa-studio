@@ -14,6 +14,7 @@ import {
   Shield,
   ShieldAlert,
   Terminal,
+  Users,
 } from "lucide-react";
 import { api, getStoredToken, setStoredToken } from "./services/api";
 import { AuditsView } from "./features/audits/AuditsView";
@@ -21,6 +22,7 @@ import { FindingsView } from "./features/findings/FindingsView";
 import { HistoryView } from "./features/history/HistoryView";
 import { ProjectsView } from "./features/projects/ProjectsView";
 import { ReportsView } from "./features/reports/ReportsView";
+import { UsersAdminView } from "./features/users/UsersAdminView";
 import { ValidationView } from "./features/validation/ValidationView";
 import type { HealthResponse, SystemStatusResponse, User } from "./types/system";
 
@@ -32,6 +34,7 @@ type SectionId =
   | "reports"
   | "history"
   | "validation"
+  | "users"
   | "roadmap"
   | "account";
 
@@ -39,6 +42,7 @@ const NAV_ITEMS: Array<{
   id: SectionId;
   label: string;
   icon: typeof Activity;
+  adminOnly?: boolean;
 }> = [
   { id: "overview", label: "Estado del sistema", icon: Activity },
   { id: "projects", label: "Proyectos", icon: FolderGit2 },
@@ -47,6 +51,7 @@ const NAV_ITEMS: Array<{
   { id: "reports", label: "Informes", icon: FileText },
   { id: "history", label: "Historial", icon: History },
   { id: "validation", label: "Validación auditor", icon: CheckCircle2 },
+  { id: "users", label: "Usuarios", icon: Users, adminOnly: true },
   { id: "roadmap", label: "Módulos y alcance", icon: ClipboardCheck },
   { id: "account", label: "Acceso y sesión", icon: Lock },
 ];
@@ -94,12 +99,25 @@ export function App() {
   const [loading, setLoading] = useState<boolean>(false);
 
   const [user, setUser] = useState<User | null>(null);
+  const [publicRegistrationOpen, setPublicRegistrationOpen] = useState(false);
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
   const [email, setEmail] = useState("");
   const [fullName, setFullName] = useState("");
   const [password, setPassword] = useState("");
   const [authError, setAuthError] = useState<string | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
+
+  async function refreshRegistrationStatus() {
+    try {
+      const regStatus = await api.getRegistrationStatus();
+      setPublicRegistrationOpen(regStatus.public_registration_open);
+      if (!regStatus.public_registration_open) {
+        setAuthMode("login");
+      }
+    } catch {
+      setPublicRegistrationOpen(false);
+    }
+  }
 
   async function refreshSystem() {
     setLoading(true);
@@ -117,6 +135,7 @@ export function App() {
 
   useEffect(() => {
     void refreshSystem();
+    void refreshRegistrationStatus();
     if (getStoredToken()) {
       api
         .getMe()
@@ -133,13 +152,17 @@ export function App() {
     setAuthError(null);
     setAuthBusy(true);
     try {
-      const res =
-        authMode === "register"
-          ? await api.register(email, fullName, password)
-          : await api.login(email, password);
+      const useRegister = authMode === "register" && publicRegistrationOpen;
+      const res = useRegister
+        ? await api.register(email, fullName, password)
+        : await api.login(email, password);
       setStoredToken(res.access_token);
       setUser(res.user);
       setPassword("");
+      if (useRegister) {
+        setPublicRegistrationOpen(false);
+        setAuthMode("login");
+      }
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : "Error de autenticación.");
     } finally {
@@ -150,6 +173,10 @@ export function App() {
   function handleLogout() {
     setStoredToken(null);
     setUser(null);
+    if (section === "users") {
+      setSection("account");
+    }
+    void refreshRegistrationStatus();
   }
 
   return (
@@ -164,7 +191,7 @@ export function App() {
         </div>
 
         <nav className="space-y-1 p-3">
-          {NAV_ITEMS.map((item) => {
+          {NAV_ITEMS.filter((item) => !item.adminOnly || user?.role === "admin").map((item) => {
             const Icon = item.icon;
             const active = section === item.id;
             return (
@@ -205,6 +232,7 @@ export function App() {
               {section === "reports" && "Informes técnicos"}
               {section === "history" && "Historial y comparación"}
               {section === "validation" && "Validación del propio auditor"}
+              {section === "users" && "Administración de usuarios"}
               {section === "roadmap" && "Módulos y alcance del MVP"}
               {section === "account" && "Acceso y sesión"}
             </h1>
@@ -342,6 +370,8 @@ export function App() {
 
           {section === "validation" && <ValidationView user={user} />}
 
+          {section === "users" && <UsersAdminView user={user} />}
+
           {section === "roadmap" && (
             <section className="overflow-x-auto rounded-md border border-slate-200 bg-white">
               <div className="border-b border-slate-200 px-5 py-3">
@@ -418,23 +448,32 @@ export function App() {
                     >
                       Iniciar sesión
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAuthMode("register");
-                        setAuthError(null);
-                      }}
-                      className={`rounded px-3 py-1.5 text-xs font-medium ${
-                        authMode === "register"
-                          ? "bg-slate-900 text-white"
-                          : "bg-slate-100 text-slate-600"
-                      }`}
-                    >
-                      Registrar cuenta
-                    </button>
+                    {publicRegistrationOpen && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAuthMode("register");
+                          setAuthError(null);
+                        }}
+                        className={`rounded px-3 py-1.5 text-xs font-medium ${
+                          authMode === "register"
+                            ? "bg-slate-900 text-white"
+                            : "bg-slate-100 text-slate-600"
+                        }`}
+                      >
+                        Registrar administrador inicial
+                      </button>
+                    )}
                   </div>
 
-                  {authMode === "register" && (
+                  {!publicRegistrationOpen && (
+                    <div className="rounded border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+                      El registro público está cerrado. Si necesitas acceso, solicita a un administrador
+                      que cree tu cuenta en la sección <strong>Usuarios</strong>.
+                    </div>
+                  )}
+
+                  {authMode === "register" && publicRegistrationOpen && (
                     <div>
                       <label className="mb-1 block text-xs font-medium text-slate-700">
                         Nombre completo
@@ -464,12 +503,15 @@ export function App() {
 
                   <div>
                     <label className="mb-1 block text-xs font-medium text-slate-700">
-                      Contraseña {authMode === "register" ? "(mínimo 10 caracteres)" : ""}
+                      Contraseña{" "}
+                      {authMode === "register" && publicRegistrationOpen
+                        ? "(mínimo 10 caracteres)"
+                        : ""}
                     </label>
                     <input
                       type="password"
                       required
-                      minLength={authMode === "register" ? 10 : 1}
+                      minLength={authMode === "register" && publicRegistrationOpen ? 10 : 1}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none"
@@ -489,8 +531,8 @@ export function App() {
                   >
                     {authBusy
                       ? "Procesando..."
-                      : authMode === "register"
-                        ? "Crear cuenta"
+                      : authMode === "register" && publicRegistrationOpen
+                        ? "Crear administrador inicial"
                         : "Entrar"}
                   </button>
                 </form>

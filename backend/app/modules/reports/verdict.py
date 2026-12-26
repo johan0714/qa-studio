@@ -72,6 +72,7 @@ def evaluate_verdict(
     effective_runs = [
         r for r in test_runs if r.status in {TestRunStatus.passed, TestRunStatus.failed}
     ]
+    failed_runs = [r for r in test_runs if r.status == TestRunStatus.failed]
     env_error_runs = [r for r in test_runs if r.status == TestRunStatus.error]
 
     if open_critical_bugs:
@@ -94,6 +95,17 @@ def evaluate_verdict(
         return VerdictEvaluation(
             verdict=AuditVerdict.not_approved,
             reason=f"{len(failed_critical)} funcionalidad(es) crítica(s) presentaron fallas o funcionamiento parcial.",
+            open_critical_count=0,
+            not_tested_critical_count=len(not_tested_critical),
+        )
+
+    if failed_runs:
+        return VerdictEvaluation(
+            verdict=AuditVerdict.not_approved,
+            reason=(
+                f"{len(failed_runs)} prueba(s) automatizada(s) fallaron durante la ejecución "
+                "(incluidas pruebas específicas o suites globales)."
+            ),
             open_critical_count=0,
             not_tested_critical_count=len(not_tested_critical),
         )

@@ -3,6 +3,7 @@ import type {
   HealthResponse,
   SystemStatusResponse,
   User,
+  UserRole,
 } from "../types/system";
 import type {
   GitHubResolveResponse,
@@ -65,6 +66,8 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 export const api = {
   getHealth: () => request<HealthResponse>("/api/v1/health"),
   getSystemStatus: () => request<SystemStatusResponse>("/api/v1/system/status"),
+  getRegistrationStatus: () =>
+    request<{ public_registration_open: boolean }>("/api/v1/auth/registration-status"),
   register: (email: string, full_name: string, password: string) =>
     request<AuthResponse>("/api/v1/auth/register", {
       method: "POST",
@@ -76,6 +79,17 @@ export const api = {
       body: JSON.stringify({ email, password }),
     }),
   getMe: () => request<User>("/api/v1/auth/me"),
+  listUsers: () => request<User[]>("/api/v1/auth/users"),
+  createUser: (payload: {
+    email: string;
+    full_name: string;
+    password: string;
+    role: UserRole;
+  }) =>
+    request<User>("/api/v1/auth/users", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   resolveGitHubRepo: (repository: string) =>
     request<GitHubResolveResponse>("/api/v1/github/resolve", {
       method: "POST",
