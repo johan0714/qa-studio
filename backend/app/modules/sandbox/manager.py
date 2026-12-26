@@ -38,6 +38,8 @@ class SandboxManager(Protocol):
 
     def create(self, spec: SandboxSpec) -> SandboxHandle: ...
 
+    def copy_dir_to_workspace(self, handle: SandboxHandle, local_dir: str) -> None: ...
+
     def execute(
         self,
         handle: SandboxHandle,
@@ -140,6 +142,11 @@ class FailClosedSandboxManager:
             sandbox_id=spec.sandbox_id,
             audit_id=spec.audit_id,
             runtime=spec.runtime,
+        )
+
+    def copy_dir_to_workspace(self, handle: SandboxHandle, local_dir: str) -> None:
+        raise SandboxUnavailableError(
+            "No se puede copiar código al workspace sin el daemon Linux del runner aislado."
         )
 
     def execute(

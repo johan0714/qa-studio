@@ -114,6 +114,7 @@ class _StubSandboxManager:
 
     def __init__(self) -> None:
         self.created = 0
+        self.copied = 0
         self.destroyed = 0
         self.calls = 0
 
@@ -123,6 +124,9 @@ class _StubSandboxManager:
     def create(self, spec: SandboxSpec) -> SandboxHandle:
         self.created += 1
         return SandboxHandle(sandbox_id=spec.sandbox_id, audit_id=spec.audit_id, runtime=spec.runtime)
+
+    def copy_dir_to_workspace(self, handle: SandboxHandle, local_dir: str) -> None:
+        self.copied += 1
 
     def execute(
         self,
@@ -176,7 +180,12 @@ def test_execution_f5_f8_with_stub_sandbox_creates_findings_and_cleans_up(
             "branch": branch,
             "commit_sha": "e" * 40,
             "truncated": False,
-            "files": ["pyproject.toml", "app/main.py"],
+            "files": [
+                "pyproject.toml",
+                "app/main.py",
+                "app/billing/router.py",
+                "tests/test_billing.py",
+            ],
         },
     )
     monkeypatch.setattr(
@@ -201,6 +210,13 @@ def test_execution_f5_f8_with_stub_sandbox_creates_findings_and_cleans_up(
         json={"confirm_all_pending": True},
     )
 
+    def _fake_download(owner, repo, commit_sha, dest_dir: Path, token=None, timeout=30.0) -> Path:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        (dest_dir / "app.py").write_text("def ok():\n    return True\n", encoding="utf-8")
+        return dest_dir
+
+    monkeypatch.setattr("app.modules.engine.executor.download_repo_tarball", _fake_download)
+
     stub = _StubSandboxManager()
     storage = LocalEvidenceStorage(base_dir=str(tmp_path))
     with SessionLocal() as db:
@@ -218,6 +234,7 @@ def test_execution_f5_f8_with_stub_sandbox_creates_findings_and_cleans_up(
         )
 
     assert stub.created == 1
+    assert stub.copied == 1
     assert stub.destroyed == 1  # limpieza garantizada
 
     detail = client.get(f"/api/v1/audits/{audit_id}", headers=headers).json()

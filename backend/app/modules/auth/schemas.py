@@ -12,6 +12,13 @@ class UserRegisterRequest(BaseModel):
     password: str = Field(min_length=10, max_length=128)
 
 
+class AdminUserCreateRequest(BaseModel):
+    email: EmailStr
+    full_name: str = Field(min_length=1, max_length=150)
+    password: str = Field(min_length=10, max_length=128)
+    role: UserRole = UserRole.auditor
+
+
 class UserLoginRequest(BaseModel):
     email: EmailStr
     password: str = Field(min_length=1, max_length=128)

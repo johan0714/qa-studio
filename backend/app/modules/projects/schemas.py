@@ -46,6 +46,7 @@ class ProjectUpdate(BaseModel):
 
 class ProjectResponse(BaseModel):
     id: uuid.UUID
+    owner_id: uuid.UUID | None = None
     name: str
     description: str
     github_installation_id: uuid.UUID | None

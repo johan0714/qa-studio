@@ -6,8 +6,15 @@ sensibles sin token, detección de errores HTTP 500) y mide latencias reales (p5
 """
 
 import json
+import os
+import subprocess
+import sys
 import textwrap
 from dataclasses import dataclass, field
+from pathlib import Path
+
+from app.db.models import FindingKind, FindingSeverity
+from app.modules.engine.analyzers import AnalyzerIssue
 
 
 @dataclass(frozen=True)
@@ -40,24 +47,25 @@ SANDBOX_LIVE_PROBE_SCRIPT = textwrap.dedent(
 
     import httpx
 
-    WORKSPACE = Path("/workspace")
+    WORKSPACE = Path(os.environ.get("QA_PROBE_WORKSPACE", "/workspace"))
     CANDIDATES = [
-        ("backend/app/main.py", "/workspace/backend", "app.main:app"),
-        ("backend/app/main.py", "/workspace", "backend.app.main:app"),
-        ("app/main.py", "/workspace", "app.main:app"),
-        ("main.py", "/workspace", "main:app"),
+        ("backend/app/main.py", str(WORKSPACE / "backend"), "app.main:app"),
+        ("backend/app/main.py", str(WORKSPACE), "backend.app.main:app"),
+        ("app/main.py", str(WORKSPACE), "app.main:app"),
+        ("main.py", str(WORKSPACE), "main:app"),
+        ("app.py", str(WORKSPACE), "app:app"),
     ]
 
     def find_target():
         explicit = os.environ.get("QA_PROBE_APP_TARGET", "").strip()
         explicit_pypath = os.environ.get("QA_PROBE_PYTHONPATH", "").strip()
         if explicit:
-            return explicit, explicit_pypath or "/workspace/backend:/workspace"
+            return explicit, explicit_pypath or f"{WORKSPACE / 'backend'}{os.pathsep}{WORKSPACE}"
         for rel, pypath, target in CANDIDATES:
             if (WORKSPACE / rel).is_file():
                 # Verificar importabilidad básica antes de elegir
                 env_check = dict(os.environ)
-                env_check["PYTHONPATH"] = f"{pypath}:/workspace"
+                env_check["PYTHONPATH"] = f"{pypath}{os.pathsep}{WORKSPACE}"
                 env_check.setdefault("DATABASE_URL", "sqlite:////tmp/qa_staging.db")
                 mod_name = target.split(":")[0]
                 p = subprocess.run(
@@ -68,7 +76,7 @@ SANDBOX_LIVE_PROBE_SCRIPT = textwrap.dedent(
                     timeout=15,
                 )
                 if p.returncode == 0:
-                    return target, f"{pypath}:/workspace"
+                    return target, f"{pypath}{os.pathsep}{WORKSPACE}"
         return "", ""
 
     def pick_free_port():
@@ -231,3 +239,71 @@ def parse_live_probe_output(stdout: str, fallback_stderr: str = "") -> LiveProbe
         booted=False,
         boot_error=(fallback_stderr or stdout or "Salida no JSON del prober en sandbox.")[:600],
     )
+
+
+def probe_result_to_issues(probe: LiveProbeResult) -> list[AnalyzerIssue]:
+    """Convierte los resultados reales del prober HTTP en hallazgos estructurados del motor."""
+    if not probe.booted:
+        return []
+    live_issues: list[AnalyzerIssue] = []
+    for err_item in probe.server_errors:
+        live_issues.append(
+            AnalyzerIssue(
+                phase_number=5,
+                module="integracion_http",
+                functionality_name=f"{err_item.get('method', 'GET')} {err_item.get('path', '')}",
+                finding_kind=FindingKind.confirmed_bug,
+                severity=FindingSeverity.critical,
+                title=f"Error HTTP {err_item.get('status_code')} en vivo al consultar {err_item.get('path')}",
+                description="Al ejecutar la aplicación en staging aislado y consultar el endpoint, el servidor respondió con un error interno.",
+                expected_result="Respuesta controlada (< HTTP 500).",
+                actual_result=f"HTTP {err_item.get('status_code')}: {err_item.get('body_preview', '')}",
+                repro_steps=f"1. Arrancar {probe.app_target}\n2. Enviar GET {err_item.get('path')}",
+                technical_log=str(err_item),
+                probable_cause="Excepción no controlada o dependencia faltante en el endpoint.",
+                suggested_fix="Revisar el traceback del endpoint y devolver un error controlado o corregir la consulta.",
+            )
+        )
+    for exp_item in probe.unauthenticated_exposures:
+        live_issues.append(
+            AnalyzerIssue(
+                phase_number=8,
+                module="seguridad_runtime",
+                functionality_name=f"GET {exp_item.get('path', '')}",
+                finding_kind=FindingKind.confirmed_bug,
+                severity=FindingSeverity.critical,
+                title=f"Endpoint sensible accesible SIN autenticación en vivo: GET {exp_item.get('path')}",
+                description=(
+                    f"Al consultar `{exp_item.get('path')}` sin cabecera Authorization sobre la aplicación "
+                    "ejecutándose en staging aislado, el servidor devolvió HTTP 200."
+                ),
+                expected_result="Rechazar la solicitud sin token con HTTP 401 o 403.",
+                actual_result=f"HTTP 200 sin credenciales ({exp_item.get('latency_ms')} ms).",
+                repro_steps=f"1. Arrancar {probe.app_target}\n2. Ejecutar GET {exp_item.get('path')} sin Authorization.",
+                technical_log=str(exp_item),
+                probable_cause="Ruta sensible sin protección efectiva de autenticación en tiempo de ejecución.",
+                suggested_fix="Exigir autenticación (Depends(get_current_user) / require_admin) en esta ruta.",
+            )
+        )
+    return live_issues
+
+
+def run_live_probe_on_directory(
+    workspace_dir: Path,
+    timeout_seconds: int = 30,
+) -> LiveProbeResult:
+    """Ejecuta el prober HTTP real del motor sobre un directorio de aplicación local de primera parte."""
+    env = dict(os.environ)
+    env["QA_PROBE_WORKSPACE"] = str(workspace_dir.resolve())
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", SANDBOX_LIVE_PROBE_SCRIPT],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout_seconds,
+            check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return LiveProbeResult(booted=False, boot_error=str(exc)[:600])
+    return parse_live_probe_output(proc.stdout, proc.stderr)

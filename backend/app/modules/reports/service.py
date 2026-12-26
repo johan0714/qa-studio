@@ -53,10 +53,17 @@ def build_and_save_report(
         test_runs=test_runs,
     )
 
-    executed_runs = [r for r in test_runs if r.status != TestRunStatus.not_run]
-    passed_runs = [r for r in executed_runs if r.status == TestRunStatus.passed]
-    failed_runs = [r for r in executed_runs if r.status == TestRunStatus.failed]
-    infra_error_runs = [r for r in executed_runs if r.status == TestRunStatus.error]
+    attempted_runs = [r for r in test_runs if r.status != TestRunStatus.not_run]
+    passed_runs = [r for r in attempted_runs if r.status == TestRunStatus.passed]
+    failed_runs = [r for r in attempted_runs if r.status == TestRunStatus.failed]
+    infra_error_runs = [r for r in attempted_runs if r.status == TestRunStatus.error]
+    effective_executed_runs = passed_runs + failed_runs
+    p5 = next((p for p in phases if p.phase_number == 5), None)
+    global_suite_results = (
+        list(p5.summary.get("global_suites", []))
+        if p5 is not None and isinstance(p5.summary, dict)
+        else []
+    )
 
     summary_json = {
         "disclaimer": MANDATORY_DISCLAIMER,
@@ -71,12 +78,13 @@ def build_and_save_report(
         "verdict_reason": evaluation.reason,
         "test_matrix": {
             "planned": len(test_cases),
-            "executed": len(executed_runs),
+            "executed": len(effective_executed_runs),
             "passed": len(passed_runs),
             "failed": len(failed_runs),
             "infra_errors": len(infra_error_runs),
-            "not_run": max(0, len(test_cases) - len(executed_runs)),
+            "not_run": max(0, len(test_cases) - len(attempted_runs)),
         },
+        "global_suite_results": global_suite_results,
         "functionalities_inventory": [
             {
                 "module": fn.module,

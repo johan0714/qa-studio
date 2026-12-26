@@ -24,13 +24,12 @@ def test_live_staging_prober_boots_validation_app_and_detects_unauth_admin() -> 
     """Arranca validation_app en vivo en puerto efímero y verifica F9 + detección runtime de SEED-003."""
     repo_root = Path(__file__).resolve().parents[2]
     env = dict(os.environ)
+    env["QA_PROBE_WORKSPACE"] = str(repo_root)
     env["QA_PROBE_APP_TARGET"] = "validation_app.app:app"
     env["QA_PROBE_PYTHONPATH"] = str(repo_root)
 
-    # Ajusta WORKSPACE en el script al repo_root solo para esta prueba en proceso local
-    script = SANDBOX_LIVE_PROBE_SCRIPT.replace('Path("/workspace")', f"Path({str(repo_root)!r})")
     proc = subprocess.run(
-        [sys.executable, "-c", script],
+        [sys.executable, "-c", SANDBOX_LIVE_PROBE_SCRIPT],
         env=env,
         capture_output=True,
         text=True,
@@ -57,7 +56,54 @@ def test_release_quality_gate_endpoint_enforces_verdict(client: TestClient) -> N
         "/api/v1/audits", headers=headers, json={"project_id": project_id}
     ).json()["audit"]["id"]
 
-    # Sin pruebas ejecutadas -> approved_with_conditions
+    # Sin pruebas ejecutadas -> not_approved (ni con allow_conditions pasa)
+    client.post(f"/api/v1/reports/audits/{audit_id}/generate", headers=headers)
+    no_tests_gate = client.get(
+        f"/api/v1/reports/audits/{audit_id}/gate?allow_conditions=true", headers=headers
+    )
+    assert no_tests_gate.status_code == 200
+    assert no_tests_gate.json()["verdict"] == "not_approved"
+    assert no_tests_gate.json()["passed"] is False
+
+    # Con una prueba realmente ejecutada en verde + hallazgo medio -> approved_with_conditions
+    import uuid
+
+    from app.db.models import TestCase, TestRun, TestRunStatus
+    from app.db.session import SessionLocal
+
+    with SessionLocal() as db:
+        tc = TestCase(
+            audit_id=uuid.UUID(audit_id),
+            category="normal",
+            title="Prueba real de gate",
+            preconditions="Sandbox",
+            inputs={"target_test_path": "tests/test_gate.py"},
+            expected_result="OK",
+        )
+        db.add(tc)
+        db.flush()
+        db.add(
+            TestRun(
+                audit_id=uuid.UUID(audit_id),
+                test_case_id=tc.id,
+                status=TestRunStatus.passed,
+                actual_result="OK",
+            )
+        )
+        db.commit()
+
+    client.post(
+        "/api/v1/findings",
+        headers=headers,
+        json={
+            "audit_id": audit_id,
+            "module": "ui",
+            "severity": "medium",
+            "finding_kind": "potential_risk",
+            "title": "Riesgo medio pendiente",
+            "description": "Revisar validación menor.",
+        },
+    )
     client.post(f"/api/v1/reports/audits/{audit_id}/generate", headers=headers)
     strict_gate = client.get(f"/api/v1/reports/audits/{audit_id}/gate", headers=headers)
     assert strict_gate.status_code == 200

@@ -1,15 +1,37 @@
 # Imagen base endurecida para el runner aislado de QA Studio (Linux + gVisor)
-# Incluye herramientas QA (pytest, ruff, bandit, httpx) y dependencias comunes Python Web/API
-# para arrancar apps en staging efímero y ejecutar pruebas sin red saliente (--network none).
+# Incluye herramientas QA de backend (pytest, ruff, bandit, httpx) e interfaz (Node.js 20 + Playwright + Chromium),
+# junto con dependencias comunes y soporte en tiempo de construcción (ARG) para dependencias del proyecto,
+# permitiendo ejecutar pruebas sin red saliente (--network none) y en raíz de solo lectura (--read-only).
 # Sin CLI de Docker ni acceso al sistema anfitrión.
 FROM python:3.12-slim-bookworm
+
+ARG EXTRA_PIP_PACKAGES=""
+ARG EXTRA_NPM_PACKAGES=""
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     HOME=/workspace \
-    PYTHONPATH=/workspace/backend:/workspace
+    PYTHONPATH=/workspace/backend:/workspace \
+    NODE_PATH=/usr/local/lib/node_modules \
+    NPM_CONFIG_OFFLINE=true \
+    NPM_CONFIG_CACHE=/tmp/.npm \
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
+    PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
 
+# 1. Instalar Node.js 20 LTS y dependencias base del sistema
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
+    && mkdir -p /etc/apt/keyrings \
+    && curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
+       | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg \
+    && echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_20.x nodistro main" \
+       > /etc/apt/sources.list.d/nodesource.list \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends nodejs \
+    && rm -rf /var/lib/apt/lists/*
+
+# 2. Instalar herramientas QA Python + dependencias comunes Web/API (+ dependencias extra del proyecto si se pasan)
 RUN pip install --no-cache-dir \
     "pytest>=8.3.0,<9.0.0" \
     "ruff>=0.6.0,<1.0.0" \
@@ -31,7 +53,18 @@ RUN pip install --no-cache-dir \
     "jinja2>=3.1.0,<4.0.0" \
     "redis>=5.0.8,<6.0.0" \
     "celery>=5.4.0,<6.0.0" \
-    && groupadd --gid 65532 qastudio \
+    && if [ -n "$EXTRA_PIP_PACKAGES" ]; then pip install --no-cache-dir $EXTRA_PIP_PACKAGES; fi
+
+# 3. Instalar Playwright y Chromium (con dependencias de SO) en modo compartido de solo lectura
+RUN NPM_CONFIG_OFFLINE=false npm install -g --no-fund --no-audit @playwright/test \
+    && if [ -n "$EXTRA_NPM_PACKAGES" ]; then NPM_CONFIG_OFFLINE=false npm install -g --no-fund --no-audit $EXTRA_NPM_PACKAGES; fi \
+    && mkdir -p "$PLAYWRIGHT_BROWSERS_PATH" \
+    && PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=0 npx playwright install --with-deps chromium \
+    && chmod -R a+rX "$PLAYWRIGHT_BROWSERS_PATH" \
+    && rm -rf /var/lib/apt/lists/* /root/.npm
+
+# 4. Usuario sin privilegios (Sección 13)
+RUN groupadd --gid 65532 qastudio \
     && useradd --uid 65532 --gid 65532 --home-dir /workspace --no-create-home --shell /usr/sbin/nologin qastudio \
     && mkdir -p /workspace /tmp \
     && chown -R 65532:65532 /workspace /tmp
@@ -39,4 +72,4 @@ RUN pip install --no-cache-dir \
 WORKDIR /workspace
 USER 65532:65532
 
-CMD ["python", "-c", "print('qa-studio-runner ready (non-root, staging+pytest+bandit)')"]
+CMD ["python", "-c", "import shutil; print('qa-studio-runner ready', {'node': bool(shutil.which('node')), 'npx': bool(shutil.which('npx')), 'pytest': bool(shutil.which('pytest')), 'bandit': bool(shutil.which('bandit'))})"]

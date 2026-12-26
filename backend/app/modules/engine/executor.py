@@ -1,7 +1,9 @@
 """Ejecutor de Fases 5 (Pruebas funcionales) y 8 (Seguridad estática básica) dentro del sandbox aislado."""
 
 import shutil
+import tarfile
 import tempfile
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -25,6 +27,7 @@ from app.db.models import (
     FunctionalityResult,
     PhaseStatus,
     Project,
+    ProjectBusinessRule,
     ProjectEnvVar,
     TestCase,
     TestRun,
@@ -36,6 +39,7 @@ from app.modules.engine.orchestrator import emit_event
 from app.modules.engine.runtime_prober import (
     SANDBOX_LIVE_PROBE_SCRIPT,
     parse_live_probe_output,
+    probe_result_to_issues,
 )
 from app.modules.evidences.storage import LocalEvidenceStorage
 from app.modules.findings.service import compute_finding_fingerprint, generate_finding_code
@@ -51,6 +55,10 @@ class UnconfirmedRulesError(ValueError):
     """Impide ejecutar F5 mientras existan reglas de negocio sin confirmar."""
 
 
+class _CodeLoadAborted(Exception):
+    """Señal interna para abortar la ejecución sin correr pruebas cuando no se cargó el código."""
+
+
 def _get_phase(db: Session, audit_id, phase_number: int) -> AuditPhase:
     phase = db.scalar(
         select(AuditPhase).where(
@@ -63,12 +71,60 @@ def _get_phase(db: Session, audit_id, phase_number: int) -> AuditPhase:
     return phase
 
 
-def _command_for_test_case(tc: TestCase) -> list[str]:
+_GENERIC_TARGET_VALUES = {"", ".", "api", "test", "tests", "all", "*"}
+
+
+def _is_valid_specific_target(value: str) -> bool:
+    cleaned = value.strip()
+    if not cleaned or cleaned.lower() in _GENERIC_TARGET_VALUES:
+        return False
+    return not (cleaned.startswith("-") or ".." in cleaned.split("/"))
+
+
+def _resolve_command_for_test_case(tc: TestCase) -> tuple[list[str], bool]:
+    """Devuelve (comando, is_specific_to_functionality).
+
+    Un comando genérico (`pytest -q`, `pytest -q -k api`, `npx playwright test`)
+    siempre devuelve `is_specific=False` y se reporta solo como resultado global,
+    sin marcar funcionalidades individuales como `works`.
+    """
+    inputs = tc.inputs if isinstance(tc.inputs, dict) else {}
+    scope = str(inputs.get("scope") or "").strip().lower()
+    target_test_path = str(inputs.get("target_test_path") or "").strip()
+    target_filter = str(inputs.get("target_filter") or "").strip()
+
+    if scope != "global" and _is_valid_specific_target(target_test_path):
+        if tc.runner_type == TestRunnerType.playwright:
+            return ["npx", "playwright", "test", target_test_path, "--reporter=list"], True
+        return ["pytest", "-q", target_test_path], True
+
+    if scope != "global" and _is_valid_specific_target(target_filter):
+        if tc.runner_type == TestRunnerType.playwright:
+            return ["npx", "playwright", "test", "--grep", target_filter, "--reporter=list"], True
+        return ["pytest", "-q", "-k", target_filter], True
+
     if tc.runner_type == TestRunnerType.playwright:
-        return ["npx", "playwright", "test", "--reporter=list"]
+        return ["npx", "playwright", "test", "--reporter=list"], False
     if tc.runner_type == TestRunnerType.api:
-        return ["pytest", "-q", "-k", "api"]
-    return ["pytest", "-q"]
+        return ["pytest", "-q", "-k", "api"], False
+    return ["pytest", "-q"], False
+
+
+def _is_critical_business_rule(
+    db: Session, project_id: uuid.UUID, inputs: dict
+) -> bool:
+    """Determina si el caso corresponde a una regla de negocio marcada como crítica."""
+    if bool(inputs.get("is_critical")):
+        return True
+    raw_rule_id = inputs.get("business_rule_id")
+    if not raw_rule_id:
+        return False
+    try:
+        rule_uuid = uuid.UUID(str(raw_rule_id))
+    except ValueError:
+        return False
+    rule = db.get(ProjectBusinessRule, rule_uuid)
+    return bool(rule is not None and rule.project_id == project_id and rule.is_critical)
 
 
 def _is_infra_or_env_error(
@@ -86,6 +142,26 @@ def _is_infra_or_env_error(
             return True, "Error de recolección/importación de pytest por dependencias o PYTHONPATH faltantes (código 2)."
         if exit_code == 5 or "no tests ran" in combined:
             return True, "Pytest no encontró pruebas coincidentes para ejecutar (código 5)."
+    if runner_type == TestRunnerType.playwright:
+        if "no tests found" in combined:
+            return True, "Playwright no encontró pruebas de interfaz en el repositorio (interfaz marcada como No probada)."
+        if any(
+            marker in combined
+            for marker in (
+                "cannot find module",
+                "err_module_not_found",
+                "playwright is not installed",
+                "could not determine executable",
+                "executable doesn't exist",
+                "browsertype.launch",
+                "enotfound",
+                "eai_again",
+            )
+        ):
+            return (
+                True,
+                "Entorno Playwright/Node incompleto o sin dependencias del proyecto en el sandbox (interfaz marcada como No probada).",
+            )
     return False, ""
 
 
@@ -192,11 +268,62 @@ def run_execution_phases_f5_and_f8(
     failed_count = 0
     infra_error_count = 0
     fn_outcomes: dict = {}
+    global_cmd_cache: dict[tuple[str, ...], object] = {}
+    global_suites: list[dict] = []
+    recorded_global_cmds: set[tuple[str, ...]] = set()
     missing_runners: dict[TestRunnerType, tuple[str, str]] = {}
     seen_fingerprints: set[str] = set(
         db.scalars(select(Finding.fingerprint).where(Finding.audit_id == audit.id)).all()
     )
     tmp_dir: Path | None = None
+    code_load_failure_reason: str | None = None
+
+    def _fail_without_code(reason: str) -> None:
+        nonlocal code_load_failure_reason
+        code_load_failure_reason = reason
+        now = datetime.now(UTC)
+        for tc in test_cases:
+            db.add(
+                TestRun(
+                    audit_id=audit.id,
+                    test_case_id=tc.id,
+                    status=TestRunStatus.not_run,
+                    actual_result=f"No ejecutada: {reason}",
+                )
+            )
+        p5.status = PhaseStatus.failed
+        p5.finished_at = now
+        p5.summary = {
+            "executed": 0,
+            "passed": 0,
+            "failed": 0,
+            "not_run": len(test_cases),
+            "reason": reason,
+        }
+        for skipped_phase in (p6, p7, p8, p9, p10):
+            if skipped_phase.status != PhaseStatus.not_in_scope:
+                skipped_phase.status = PhaseStatus.skipped
+                skipped_phase.finished_at = now
+                skipped_phase.summary = {"reason": f"Omitida porque no se cargó el código del commit: {reason}"}
+        audit.status = AuditStatus.failed
+        audit.finished_at = now
+        emit_event(
+            db,
+            audit.id,
+            5,
+            "sandbox.code_load_failed",
+            f"Auditoría abortada sin ejecutar pruebas: {reason}",
+            level="error",
+        )
+        emit_event(
+            db,
+            audit.id,
+            5,
+            "phase.failed",
+            f"Fase 5 fallida: {reason}",
+            level="error",
+            payload=p5.summary,
+        )
 
     def _persist_analyzer_issues(
         phase_obj: AuditPhase,
@@ -273,9 +400,18 @@ def run_execution_phases_f5_and_f8(
         return created
 
     try:
-        # Descargar tarball del commit exacto (solo lectura) para copiar al sandbox y analizar F6/F7/F8/F10
+        # Paso obligatorio: descargar tarball del commit exacto y copiarlo al workspace aislado.
+        # Si falla la descarga o la copia, NO se ejecuta ninguna prueba y el dictamen es NO APROBADO.
         copy_fn = getattr(manager, "copy_dir_to_workspace", None)
-        if project.repo_owner and project.repo_name and audit.commit_sha and callable(copy_fn):
+        if not project.repo_owner or not project.repo_name or not audit.commit_sha:
+            _fail_without_code(
+                "Faltan datos del repositorio o del commit exacto (ejecuta primero la planificación F1–F4)."
+            )
+        elif not callable(copy_fn):
+            _fail_without_code(
+                "El gestor de sandbox no implementa la copia segura del código al workspace aislado."
+            )
+        else:
             tmp_dir = Path(tempfile.mkdtemp(prefix="qa_studio_repo_"))
             try:
                 token = resolve_token_for_installation(db, project.github_installation_id)
@@ -286,6 +422,10 @@ def run_execution_phases_f5_and_f8(
                     dest_dir=tmp_dir,
                     token=token,
                 )
+                if not any(tmp_dir.iterdir()):
+                    raise GitHubIntegrationError(
+                        f"El tarball descargado del commit {audit.commit_sha[:10]} está vacío."
+                    )
                 copy_fn(handle, str(tmp_dir))
                 emit_event(
                     db,
@@ -294,20 +434,20 @@ def run_execution_phases_f5_and_f8(
                     "sandbox.code_loaded",
                     f"Código del commit {audit.commit_sha[:10]} copiado al workspace aislado.",
                 )
-            except GitHubIntegrationError as exc:
-                emit_event(
-                    db,
-                    audit.id,
-                    5,
-                    "sandbox.code_load_warning",
-                    f"No se pudo descargar el tarball de GitHub: {exc}",
-                    level="warning",
+            except (GitHubIntegrationError, tarfile.TarError, OSError, RuntimeError, ValueError) as exc:
+                safe_err = redact_secrets(str(exc), extra_secrets=extra_secrets)
+                _fail_without_code(
+                    f"No se pudo descargar o copiar el código del commit {audit.commit_sha[:10]}: {safe_err}"
                 )
-                shutil.rmtree(tmp_dir, ignore_errors=True)
-                tmp_dir = None
+
+        if code_load_failure_reason is not None:
+            raise _CodeLoadAborted()
 
         for tc in test_cases:
-            cmd = _command_for_test_case(tc)
+            cmd, is_specific = _resolve_command_for_test_case(tc)
+            cmd_key = tuple(cmd)
+            scope_label = "functionality" if is_specific else "global"
+
             if tc.runner_type in missing_runners:
                 cached_reason, _ = missing_runners[tc.runner_type]
                 infra_error_count += 1
@@ -318,20 +458,47 @@ def run_execution_phases_f5_and_f8(
                         status=TestRunStatus.error,
                         duration_ms=0,
                         actual_result=f"Error de entorno del sandbox (no es falla funcional): {cached_reason}",
-                        metrics={"exit_code": 127, "timed_out": False, "infra_error": True},
+                        metrics={
+                            "exit_code": 127,
+                            "timed_out": False,
+                            "infra_error": True,
+                            "scope": scope_label,
+                            "specific_to_functionality": is_specific,
+                            "command": " ".join(cmd),
+                        },
                         executed_at=datetime.now(UTC),
                     )
                 )
-                if tc.functionality_id is not None:
+                if not is_specific and cmd_key not in recorded_global_cmds:
+                    recorded_global_cmds.add(cmd_key)
+                    global_suites.append(
+                        {
+                            "runner_type": tc.runner_type.value,
+                            "command": " ".join(cmd),
+                            "status": TestRunStatus.error.value,
+                            "exit_code": 127,
+                            "duration_ms": 0,
+                            "infra_error": True,
+                        }
+                    )
+                if is_specific and tc.functionality_id is not None:
                     fn_outcomes.setdefault(tc.functionality_id, []).append(TestRunStatus.error)
                 continue
 
-            result = manager.execute(
-                handle=handle,
-                command=cmd,
-                timeout_seconds=min(120, audit.timeout_seconds),
-                extra_secrets=extra_secrets,
-            )
+            reused_global = False
+            if not is_specific and cmd_key in global_cmd_cache:
+                result = global_cmd_cache[cmd_key]
+                reused_global = True
+            else:
+                result = manager.execute(
+                    handle=handle,
+                    command=cmd,
+                    timeout_seconds=min(120, audit.timeout_seconds),
+                    extra_secrets=extra_secrets,
+                )
+                if not is_specific:
+                    global_cmd_cache[cmd_key] = result
+
             combined_log = redact_secrets(
                 f"$ {' '.join(cmd)}\nSTDOUT:\n{result.stdout_redacted}\nSTDERR:\n{result.stderr_redacted}",
                 extra_secrets=extra_secrets,
@@ -346,13 +513,30 @@ def run_execution_phases_f5_and_f8(
                 missing_runners[tc.runner_type] = (infra_reason, combined_log)
             if result.exit_code == 0 and not result.timed_out:
                 run_status = TestRunStatus.passed
-                actual_msg = "Prueba aprobada."
+                actual_msg = (
+                    "Prueba específica aprobada."
+                    if is_specific
+                    else "Suite global aprobada (no marca funcionalidades individuales)."
+                )
             elif is_infra and not result.timed_out:
                 run_status = TestRunStatus.error
                 actual_msg = f"Error de entorno del sandbox (no es falla funcional): {infra_reason}"
             else:
                 run_status = TestRunStatus.failed
                 actual_msg = f"Falló con código {result.exit_code} (timeout={result.timed_out})."
+
+            if not is_specific and cmd_key not in recorded_global_cmds:
+                recorded_global_cmds.add(cmd_key)
+                global_suites.append(
+                    {
+                        "runner_type": tc.runner_type.value,
+                        "command": " ".join(cmd),
+                        "status": run_status.value,
+                        "exit_code": result.exit_code,
+                        "duration_ms": result.duration_ms,
+                        "infra_error": is_infra,
+                    }
+                )
 
             run = TestRun(
                 audit_id=audit.id,
@@ -364,6 +548,10 @@ def run_execution_phases_f5_and_f8(
                     "exit_code": result.exit_code,
                     "timed_out": result.timed_out,
                     "infra_error": is_infra,
+                    "scope": scope_label,
+                    "specific_to_functionality": is_specific,
+                    "command": " ".join(cmd),
+                    "cached_global_run": reused_global,
                 },
                 executed_at=datetime.now(UTC),
             )
@@ -412,13 +600,24 @@ def run_execution_phases_f5_and_f8(
                     finding_id = infra_finding.id
             else:
                 failed_count += 1
-                fn_obj = db.get(Functionality, tc.functionality_id) if tc.functionality_id else None
-                module_name = fn_obj.module if fn_obj else "general"
+                fn_obj = (
+                    db.get(Functionality, tc.functionality_id)
+                    if (is_specific and tc.functionality_id)
+                    else None
+                )
+                inputs_dict = tc.inputs if isinstance(tc.inputs, dict) else {}
+                module_name = (
+                    fn_obj.module
+                    if fn_obj
+                    else str(inputs_dict.get("module") or "suite_global")
+                )
                 fn_name = fn_obj.name if fn_obj else tc.title[:120]
+                is_critical_failure = bool(
+                    (fn_obj and fn_obj.is_critical)
+                    or _is_critical_business_rule(db, project.id, inputs_dict)
+                )
                 severity = (
-                    FindingSeverity.critical
-                    if (fn_obj and fn_obj.is_critical)
-                    else FindingSeverity.high
+                    FindingSeverity.critical if is_critical_failure else FindingSeverity.high
                 )
                 bug_fp = compute_finding_fingerprint(project.id, module_name, fn_name, tc.title)
                 if bug_fp not in seen_fingerprints:
@@ -462,9 +661,11 @@ def run_execution_phases_f5_and_f8(
                 )
             )
 
-            if tc.functionality_id is not None:
+            # Solo una prueba específica que ejercitó la funcionalidad puede actualizar su resultado.
+            if is_specific and tc.functionality_id is not None:
                 fn_outcomes.setdefault(tc.functionality_id, []).append(run_status)
 
+        specifically_verified_count = 0
         for fn_id, statuses in fn_outcomes.items():
             fn_obj = db.get(Functionality, fn_id)
             if fn_obj is None:
@@ -474,6 +675,7 @@ def run_execution_phases_f5_and_f8(
                 # Si todas fallaron por error de infraestructura/sandbox, queda honestamente sin probar
                 fn_obj.result = FunctionalityResult.not_tested
                 continue
+            specifically_verified_count += 1
             fn_obj.origin = FunctionalityOrigin.runtime_verified
             if all(s == TestRunStatus.passed for s in real_statuses):
                 fn_obj.result = FunctionalityResult.works
@@ -485,10 +687,13 @@ def run_execution_phases_f5_and_f8(
         p5.status = PhaseStatus.completed
         p5.finished_at = datetime.now(UTC)
         p5.summary = {
-            "executed": len(test_cases),
+            "planned": len(test_cases),
+            "executed": passed_count + failed_count,
             "passed": passed_count,
             "failed": failed_count,
             "infra_errors": infra_error_count,
+            "global_suites": global_suites,
+            "functionalities_specifically_verified": specifically_verified_count,
         }
         emit_event(
             db,
@@ -625,47 +830,7 @@ def run_execution_phases_f5_and_f8(
                 level="warning",
             )
         else:
-            live_issues: list[AnalyzerIssue] = []
-            for err_item in probe.server_errors:
-                live_issues.append(
-                    AnalyzerIssue(
-                        phase_number=5,
-                        module="integracion_http",
-                        functionality_name=f"{err_item.get('method', 'GET')} {err_item.get('path', '')}",
-                        finding_kind=FindingKind.confirmed_bug,
-                        severity=FindingSeverity.critical,
-                        title=f"Error HTTP {err_item.get('status_code')} en vivo al consultar {err_item.get('path')}",
-                        description="Al ejecutar la aplicación en staging aislado y consultar el endpoint, el servidor respondió con un error interno.",
-                        expected_result="Respuesta controlada (< HTTP 500).",
-                        actual_result=f"HTTP {err_item.get('status_code')}: {err_item.get('body_preview', '')}",
-                        repro_steps=f"1. Arrancar {probe.app_target}\n2. Enviar GET {err_item.get('path')}",
-                        technical_log=str(err_item),
-                        probable_cause="Excepción no controlada o dependencia faltante en el endpoint.",
-                        suggested_fix="Revisar el traceback del endpoint y devolver un error controlado o corregir la consulta.",
-                    )
-                )
-            for exp_item in probe.unauthenticated_exposures:
-                live_issues.append(
-                    AnalyzerIssue(
-                        phase_number=8,
-                        module="seguridad_runtime",
-                        functionality_name=f"GET {exp_item.get('path', '')}",
-                        finding_kind=FindingKind.confirmed_bug,
-                        severity=FindingSeverity.critical,
-                        title=f"Endpoint sensible accesible SIN autenticación en vivo: GET {exp_item.get('path')}",
-                        description=(
-                            f"Al consultar `{exp_item.get('path')}` sin cabecera Authorization sobre la aplicación "
-                            "ejecutándose en staging aislado, el servidor devolvió HTTP 200."
-                        ),
-                        expected_result="Rechazar la solicitud sin token con HTTP 401 o 403.",
-                        actual_result=f"HTTP 200 sin credenciales ({exp_item.get('latency_ms')} ms).",
-                        repro_steps=f"1. Arrancar {probe.app_target}\n2. Ejecutar GET {exp_item.get('path')} sin Authorization.",
-                        technical_log=str(exp_item),
-                        probable_cause="Ruta sensible sin protección efectiva de autenticación en tiempo de ejecución.",
-                        suggested_fix="Exigir autenticación (Depends(get_current_user) / require_admin) en esta ruta.",
-                    )
-                )
-
+            live_issues = probe_result_to_issues(probe)
             if live_issues:
                 _persist_analyzer_issues(p9, 9, "Staging en vivo y rendimiento", live_issues)
 
@@ -719,14 +884,18 @@ def run_execution_phases_f5_and_f8(
                 f"p50={probe.p50_ms}ms, p95={probe.p95_ms}ms, errores 5xx={len(probe.server_errors)}.",
                 payload=p9.summary,
             )
+    except _CodeLoadAborted:
+        # Abortado de forma segura sin ejecutar pruebas; finally destruye sandbox y tmp_dir.
+        pass
     finally:
         # Limpieza garantizada del entorno efímero y del directorio temporal
         if tmp_dir is not None:
             shutil.rmtree(tmp_dir, ignore_errors=True)
         manager.destroy(handle)
 
-    audit.status = AuditStatus.completed
-    audit.finished_at = datetime.now(UTC)
+    if code_load_failure_reason is None:
+        audit.status = AuditStatus.completed
+        audit.finished_at = datetime.now(UTC)
     db.commit()
     # Regenerar automáticamente el informe técnico (F11) con los resultados recién obtenidos
     build_and_save_report(db=db, audit=audit, project=project)

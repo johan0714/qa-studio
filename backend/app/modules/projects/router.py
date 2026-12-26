@@ -27,6 +27,7 @@ from app.db.models import (
 )
 from app.db.session import get_db
 from app.modules.auth.dependencies import get_current_user, require_roles
+from app.modules.auth.ownership import get_owned_project_or_404
 from app.modules.github.router import resolve_token_for_installation
 from app.modules.github.service import (
     GitHubIntegrationError,
@@ -59,13 +60,6 @@ def _compute_is_configured(project: Project) -> bool:
     )
 
 
-def _get_project_or_404(db: Session, project_id: uuid.UUID) -> Project:
-    project = db.get(Project, project_id)
-    if project is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Proyecto no encontrado.")
-    return project
-
-
 def _env_var_to_response(item: ProjectEnvVar) -> ProjectEnvVarResponse:
     if item.is_secret:
         preview = "••••••••"
@@ -86,9 +80,13 @@ def _env_var_to_response(item: ProjectEnvVar) -> ProjectEnvVarResponse:
 @router.get("", response_model=list[ProjectResponse])
 def list_projects(
     db: Annotated[Session, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    current_user: Annotated[User, Depends(get_current_user)],
 ) -> list[ProjectResponse]:
-    projects = db.scalars(select(Project).order_by(Project.updated_at.desc())).all()
+    projects = db.scalars(
+        select(Project)
+        .where(Project.owner_id == current_user.id)
+        .order_by(Project.updated_at.desc())
+    ).all()
     return [ProjectResponse.model_validate(p) for p in projects]
 
 
@@ -109,6 +107,7 @@ def create_project(
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     project = Project(
+        owner_id=current_user.id,
         name=payload.name.strip(),
         description=payload.description.strip(),
         github_installation_id=payload.github_installation_id,
@@ -148,9 +147,9 @@ def create_project(
 def get_project(
     project_id: uuid.UUID,
     db: Annotated[Session, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    current_user: Annotated[User, Depends(get_current_user)],
 ) -> ProjectResponse:
-    return ProjectResponse.model_validate(_get_project_or_404(db, project_id))
+    return ProjectResponse.model_validate(get_owned_project_or_404(db, project_id, current_user))
 
 
 @router.patch("/{project_id}", response_model=ProjectResponse)
@@ -160,7 +159,7 @@ def update_project(
     db: Annotated[Session, Depends(get_db)],
     current_user: Annotated[User, Depends(require_roles(UserRole.admin, UserRole.auditor))],
 ) -> ProjectResponse:
-    project = _get_project_or_404(db, project_id)
+    project = get_owned_project_or_404(db, project_id, current_user)
     data = payload.model_dump(exclude_unset=True)
 
     if "repository" in data:
@@ -200,9 +199,9 @@ def update_project(
 def delete_project(
     project_id: uuid.UUID,
     db: Annotated[Session, Depends(get_db)],
-    current_user: Annotated[User, Depends(require_roles(UserRole.admin))],
+    current_user: Annotated[User, Depends(require_roles(UserRole.admin, UserRole.auditor))],
 ) -> None:
-    project = _get_project_or_404(db, project_id)
+    project = get_owned_project_or_404(db, project_id, current_user)
     audit_ids = list(db.scalars(select(Audit.id).where(Audit.project_id == project.id)).all())
 
     if audit_ids:
@@ -235,9 +234,9 @@ def delete_project(
 def list_env_vars(
     project_id: uuid.UUID,
     db: Annotated[Session, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    current_user: Annotated[User, Depends(get_current_user)],
 ) -> list[ProjectEnvVarResponse]:
-    _get_project_or_404(db, project_id)
+    get_owned_project_or_404(db, project_id, current_user)
     items = db.scalars(
         select(ProjectEnvVar)
         .where(ProjectEnvVar.project_id == project_id)
@@ -253,7 +252,7 @@ def upsert_env_var(
     db: Annotated[Session, Depends(get_db)],
     current_user: Annotated[User, Depends(require_roles(UserRole.admin, UserRole.auditor))],
 ) -> ProjectEnvVarResponse:
-    _get_project_or_404(db, project_id)
+    get_owned_project_or_404(db, project_id, current_user)
     existing = db.scalar(
         select(ProjectEnvVar).where(
             ProjectEnvVar.project_id == project_id,
@@ -298,7 +297,7 @@ def delete_env_var(
     db: Annotated[Session, Depends(get_db)],
     current_user: Annotated[User, Depends(require_roles(UserRole.admin, UserRole.auditor))],
 ) -> None:
-    _get_project_or_404(db, project_id)
+    get_owned_project_or_404(db, project_id, current_user)
     existing = db.scalar(
         select(ProjectEnvVar).where(
             ProjectEnvVar.project_id == project_id,
@@ -324,9 +323,9 @@ def delete_env_var(
 def list_business_rules(
     project_id: uuid.UUID,
     db: Annotated[Session, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    current_user: Annotated[User, Depends(get_current_user)],
 ) -> list[ProjectBusinessRuleResponse]:
-    _get_project_or_404(db, project_id)
+    get_owned_project_or_404(db, project_id, current_user)
     rules = db.scalars(
         select(ProjectBusinessRule)
         .where(ProjectBusinessRule.project_id == project_id)
@@ -344,9 +343,9 @@ def create_business_rule(
     project_id: uuid.UUID,
     payload: ProjectBusinessRuleCreate,
     db: Annotated[Session, Depends(get_db)],
-    _: Annotated[User, Depends(require_roles(UserRole.admin, UserRole.auditor))],
+    current_user: Annotated[User, Depends(require_roles(UserRole.admin, UserRole.auditor))],
 ) -> ProjectBusinessRuleResponse:
-    _get_project_or_404(db, project_id)
+    get_owned_project_or_404(db, project_id, current_user)
     rule = ProjectBusinessRule(
         project_id=project_id,
         module=payload.module.strip(),
@@ -371,9 +370,9 @@ def update_business_rule(
     rule_id: uuid.UUID,
     payload: ProjectBusinessRuleUpdate,
     db: Annotated[Session, Depends(get_db)],
-    _: Annotated[User, Depends(require_roles(UserRole.admin, UserRole.auditor))],
+    current_user: Annotated[User, Depends(require_roles(UserRole.admin, UserRole.auditor))],
 ) -> ProjectBusinessRuleResponse:
-    _get_project_or_404(db, project_id)
+    get_owned_project_or_404(db, project_id, current_user)
     rule = db.get(ProjectBusinessRule, rule_id)
     if rule is None or rule.project_id != project_id:
         raise HTTPException(
@@ -396,9 +395,9 @@ def delete_business_rule(
     project_id: uuid.UUID,
     rule_id: uuid.UUID,
     db: Annotated[Session, Depends(get_db)],
-    _: Annotated[User, Depends(require_roles(UserRole.admin, UserRole.auditor))],
+    current_user: Annotated[User, Depends(require_roles(UserRole.admin, UserRole.auditor))],
 ) -> None:
-    _get_project_or_404(db, project_id)
+    get_owned_project_or_404(db, project_id, current_user)
     rule = db.get(ProjectBusinessRule, rule_id)
     if rule is None or rule.project_id != project_id:
         raise HTTPException(
@@ -414,7 +413,7 @@ def detect_project_config(
     db: Annotated[Session, Depends(get_db)],
     current_user: Annotated[User, Depends(require_roles(UserRole.admin, UserRole.auditor))],
 ) -> ProjectDetectResponse:
-    project = _get_project_or_404(db, project_id)
+    project = get_owned_project_or_404(db, project_id, current_user)
     if not project.repo_owner or not project.repo_name:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

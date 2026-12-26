@@ -1,7 +1,7 @@
 from fastapi.testclient import TestClient
 
 
-def test_validation_bench_detects_all_seeded_bugs_with_zero_false_positives(
+def test_validation_bench_measures_real_engine_honestly_and_records_history(
     client: TestClient,
 ) -> None:
     reg = client.post(
@@ -19,11 +19,12 @@ def test_validation_bench_detects_all_seeded_bugs_with_zero_false_positives(
     assert run_resp.status_code == 201
     body = run_resp.json()
     assert body["seeded_bugs_total"] == 5
-    assert body["detected_true_positives"] == 5
-    assert body["missed_false_negatives"] == 0
+    # El motor real detecta SEED-001 (F6) y SEED-003 (F8/F9), y omite honestamente 3 bugs sin sondas a mano
+    assert body["detected_true_positives"] == 2
+    assert body["missed_false_negatives"] == 3
     assert body["false_positives"] == 0
     assert body["metrics_json"]["precision"] == 1.0
-    assert body["metrics_json"]["recall"] == 1.0
+    assert body["metrics_json"]["recall"] == 0.4
 
     history = client.get("/api/v1/validation-bench/runs", headers=headers)
     assert history.status_code == 200

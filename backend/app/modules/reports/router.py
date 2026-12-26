@@ -2,13 +2,18 @@ import re
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.models import Audit, AuditVerdict, Project, Report, User, UserRole
 from app.db.session import get_db
 from app.modules.auth.dependencies import get_current_user, require_roles
+from app.modules.auth.ownership import (
+    get_owned_audit_or_404,
+    get_owned_project_or_404,
+    get_owned_report_by_audit_or_404,
+)
 from app.modules.evidences.storage import LocalEvidenceStorage
 from app.modules.reports.pdf_generator import render_report_pdf
 from app.modules.reports.schemas import ReportResponse
@@ -20,9 +25,15 @@ router = APIRouter(prefix="/reports", tags=["reports"])
 @router.get("", response_model=list[ReportResponse])
 def list_reports(
     db: Annotated[Session, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    current_user: Annotated[User, Depends(get_current_user)],
 ) -> list[ReportResponse]:
-    items = db.scalars(select(Report).order_by(Report.generated_at.desc())).all()
+    items = db.scalars(
+        select(Report)
+        .join(Audit, Report.audit_id == Audit.id)
+        .join(Project, Audit.project_id == Project.id)
+        .where(Project.owner_id == current_user.id)
+        .order_by(Report.generated_at.desc())
+    ).all()
     return [ReportResponse.model_validate(r) for r in items]
 
 
@@ -30,14 +41,14 @@ def list_reports(
 def get_report_by_audit(
     audit_id: uuid.UUID,
     db: Annotated[Session, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    current_user: Annotated[User, Depends(get_current_user)],
 ) -> ReportResponse:
-    report = db.scalar(select(Report).where(Report.audit_id == audit_id))
-    if report is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Aún no se ha generado un informe para esta auditoría.",
-        )
+    report = get_owned_report_by_audit_or_404(
+        db,
+        audit_id,
+        current_user,
+        not_found_detail="Aún no se ha generado un informe para esta auditoría.",
+    )
     return ReportResponse.model_validate(report)
 
 
@@ -47,12 +58,8 @@ def generate_audit_report(
     db: Annotated[Session, Depends(get_db)],
     current_user: Annotated[User, Depends(require_roles(UserRole.admin, UserRole.auditor))],
 ) -> ReportResponse:
-    audit = db.get(Audit, audit_id)
-    if audit is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Auditoría no encontrada.")
-    project = db.get(Project, audit.project_id)
-    if project is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Proyecto no encontrado.")
+    audit = get_owned_audit_or_404(db, audit_id, current_user)
+    project = get_owned_project_or_404(db, audit.project_id, current_user)
 
     report = build_and_save_report(
         db=db,
@@ -67,14 +74,14 @@ def generate_audit_report(
 def download_report_pdf(
     audit_id: uuid.UUID,
     db: Annotated[Session, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    current_user: Annotated[User, Depends(get_current_user)],
 ) -> Response:
-    report = db.scalar(select(Report).where(Report.audit_id == audit_id))
-    if report is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Primero genera el informe de esta auditoría antes de exportar a PDF.",
-        )
+    report = get_owned_report_by_audit_or_404(
+        db,
+        audit_id,
+        current_user,
+        not_found_detail="Primero genera el informe de esta auditoría antes de exportar a PDF.",
+    )
 
     pdf_bytes = render_report_pdf(report.summary_json)
     storage = LocalEvidenceStorage()
@@ -106,16 +113,16 @@ def download_report_pdf(
 def evaluate_release_quality_gate(
     audit_id: uuid.UUID,
     db: Annotated[Session, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    current_user: Annotated[User, Depends(get_current_user)],
     allow_conditions: Annotated[bool, Query()] = False,
 ) -> dict:
     """Puerta de calidad (Quality Gate) para pipelines CI/CD antes de publicar una versión."""
-    report = db.scalar(select(Report).where(Report.audit_id == audit_id))
-    if report is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="No existe informe generado para evaluar el Quality Gate de esta auditoría.",
-        )
+    report = get_owned_report_by_audit_or_404(
+        db,
+        audit_id,
+        current_user,
+        not_found_detail="No existe informe generado para evaluar el Quality Gate de esta auditoría.",
+    )
 
     passed = report.verdict == AuditVerdict.approved or (
         report.verdict == AuditVerdict.approved_with_conditions and allow_conditions

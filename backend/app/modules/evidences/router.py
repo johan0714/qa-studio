@@ -5,9 +5,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db.models import Audit, Evidence, User, UserRole
+from app.db.models import Audit, Evidence, Finding, Project, User, UserRole
 from app.db.session import get_db
 from app.modules.auth.dependencies import get_current_user, require_roles
+from app.modules.auth.ownership import get_owned_audit_or_404, get_owned_evidence_or_404
 from app.modules.evidences.schemas import EvidenceCreateTextRequest, EvidenceResponse
 from app.modules.evidences.storage import LocalEvidenceStorage
 
@@ -17,12 +18,18 @@ router = APIRouter(prefix="/evidences", tags=["evidences"])
 @router.get("", response_model=list[EvidenceResponse])
 def list_evidences(
     db: Annotated[Session, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    current_user: Annotated[User, Depends(get_current_user)],
     audit_id: Annotated[uuid.UUID | None, Query()] = None,
     finding_id: Annotated[uuid.UUID | None, Query()] = None,
     test_run_id: Annotated[uuid.UUID | None, Query()] = None,
 ) -> list[EvidenceResponse]:
-    stmt = select(Evidence).order_by(Evidence.created_at.desc())
+    stmt = (
+        select(Evidence)
+        .join(Audit, Evidence.audit_id == Audit.id)
+        .join(Project, Audit.project_id == Project.id)
+        .where(Project.owner_id == current_user.id)
+        .order_by(Evidence.created_at.desc())
+    )
     if audit_id is not None:
         stmt = stmt.where(Evidence.audit_id == audit_id)
     if finding_id is not None:
@@ -36,10 +43,15 @@ def list_evidences(
 def create_text_evidence(
     payload: EvidenceCreateTextRequest,
     db: Annotated[Session, Depends(get_db)],
-    _: Annotated[User, Depends(require_roles(UserRole.admin, UserRole.auditor))],
+    current_user: Annotated[User, Depends(require_roles(UserRole.admin, UserRole.auditor))],
 ) -> EvidenceResponse:
-    if db.get(Audit, payload.audit_id) is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Auditoría no encontrada.")
+    audit = get_owned_audit_or_404(db, payload.audit_id, current_user)
+    if payload.finding_id is not None:
+        finding = db.get(Finding, payload.finding_id)
+        if finding is None or finding.audit_id != audit.id:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Hallazgo no encontrado."
+            )
 
     storage = LocalEvidenceStorage()
     blob = storage.save_text(
@@ -68,11 +80,9 @@ def create_text_evidence(
 def download_evidence_content(
     evidence_id: uuid.UUID,
     db: Annotated[Session, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    current_user: Annotated[User, Depends(get_current_user)],
 ) -> Response:
-    record = db.get(Evidence, evidence_id)
-    if record is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Evidencia no encontrada.")
+    record = get_owned_evidence_or_404(db, evidence_id, current_user)
     storage = LocalEvidenceStorage()
     try:
         data = storage.read_bytes(record.storage_key, expected_sha256=record.sha256_hash)

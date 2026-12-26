@@ -58,7 +58,23 @@ def test_detector_python_react_and_unknown() -> None:
 
 def test_project_crud_env_vars_and_business_rules(client: TestClient) -> None:
     admin_headers = _register_and_get_headers(client, "admin@qastudio.example")
-    auditor_headers = _register_and_get_headers(client, "auditor@qastudio.example")
+    created_auditor = client.post(
+        "/api/v1/auth/users",
+        headers=admin_headers,
+        json={
+            "email": "auditor@qastudio.example",
+            "full_name": "Auditor Test",
+            "password": "StrongPass!123",
+            "role": "auditor",
+        },
+    )
+    assert created_auditor.status_code == 201
+    auditor_login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "auditor@qastudio.example", "password": "StrongPass!123"},
+    )
+    assert auditor_login.status_code == 200
+    auditor_headers = {"Authorization": f"Bearer {auditor_login.json()['access_token']}"}
 
     create = client.post(
         "/api/v1/projects",
@@ -118,9 +134,9 @@ def test_project_crud_env_vars_and_business_rules(client: TestClient) -> None:
     assert confirmed.json()["confirmed_by_user"] is True
     assert confirmed.json()["confirmed_at"] is not None
 
-    # Solo admin puede eliminar el proyecto
-    assert client.delete(f"/api/v1/projects/{project_id}", headers=auditor_headers).status_code == 403
-    assert client.delete(f"/api/v1/projects/{project_id}", headers=admin_headers).status_code == 204
+    # Aislamiento por dueño: otro usuario (incluso admin) no puede borrar el proyecto ajeno
+    assert client.delete(f"/api/v1/projects/{project_id}", headers=admin_headers).status_code == 404
+    assert client.delete(f"/api/v1/projects/{project_id}", headers=auditor_headers).status_code == 204
 
 
 def test_github_resolve_and_project_detect_mocked(

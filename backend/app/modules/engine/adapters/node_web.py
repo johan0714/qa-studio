@@ -1,7 +1,11 @@
 """Adaptador para aplicaciones Node.js / TypeScript (React, Vite, Next.js, Express/NestJS)."""
 
 from app.db.models import ProjectBusinessRule, TestRunnerType
-from app.modules.engine.adapters.base import DiscoveredFunctionality, PlannedTestCase
+from app.modules.engine.adapters.base import (
+    DiscoveredFunctionality,
+    PlannedTestCase,
+    match_specific_test_files,
+)
 
 
 class NodeWebAdapter:
@@ -49,7 +53,13 @@ class NodeWebAdapter:
         seen: set[tuple[str, str]] = set()
         lowered_crit = tuple(k.lower() for k in critical_keywords if k.strip())
 
-        def _add(module: str, name: str, description: str, default_critical: bool = False) -> None:
+        def _add(
+            module: str,
+            name: str,
+            description: str,
+            default_critical: bool = False,
+            specific_test_targets: tuple[str, ...] = (),
+        ) -> None:
             key = (module, name)
             if key in seen:
                 return
@@ -62,29 +72,40 @@ class NodeWebAdapter:
                     name=name,
                     description=description,
                     is_critical=is_crit,
+                    specific_test_targets=specific_test_targets,
                 )
             )
 
+        existing_tests = arch["existing_test_files"]
+        js_exts = (".ts", ".tsx", ".js", ".jsx")
         for path in arch["backend_routers_or_views"]:
             parts = path.split("/")
             module = parts[-2] if len(parts) >= 2 else "api"
             stem = parts[-1].rsplit(".", 1)[0]
+            matched_tests = match_specific_test_files(
+                module, stem, existing_tests, allowed_extensions=js_exts
+            )
             _add(
                 module=module,
                 name=f"API {module}/{stem}",
                 description=f"Ruta o controlador Node/TS detectado en código ({path}).",
                 default_critical="auth" in path.lower() or stem in {"index", "server"},
+                specific_test_targets=matched_tests,
             )
 
         for path in arch["frontend_views"]:
             parts = path.split("/")
             module = parts[-2] if len(parts) >= 2 else "ui"
             stem = parts[-1].rsplit(".", 1)[0]
+            matched_tests = match_specific_test_files(
+                module, stem, existing_tests, allowed_extensions=js_exts
+            )
             _add(
                 module=module,
                 name=f"UI {stem}",
                 description=f"Vista React/Next detectada en código ({path}).",
                 default_critical=stem.lower() in {"app", "page", "index"},
+                specific_test_targets=matched_tests,
             )
 
         if not discovered:
@@ -103,29 +124,56 @@ class NodeWebAdapter:
         business_rules: list[ProjectBusinessRule],
     ) -> list[PlannedTestCase]:
         plan: list[PlannedTestCase] = []
+        needs_global_api = False
+        needs_global_playwright = False
+
         for fn in functionalities:
             is_ui = fn.name.startswith("UI ")
             runner = TestRunnerType.playwright if is_ui else TestRunnerType.api
+            if fn.specific_test_targets:
+                target_path = fn.specific_test_targets[0]
+                plan.append(
+                    PlannedTestCase(
+                        functionality_name=fn.name,
+                        category="normal",
+                        title=f"[Específica] Verificar {fn.name} ({target_path})",
+                        preconditions="Entorno Node aislado activo.",
+                        inputs={
+                            "scope": "functionality",
+                            "module": fn.module,
+                            "target_test_path": target_path,
+                        },
+                        expected_result=f"La prueba específica '{target_path}' aprueba para {fn.name}.",
+                        runner_type=runner,
+                    )
+                )
+            elif is_ui:
+                needs_global_playwright = True
+            else:
+                needs_global_api = True
+
+        if needs_global_api:
             plan.append(
                 PlannedTestCase(
-                    functionality_name=fn.name,
+                    functionality_name="",
                     category="normal",
-                    title=f"[Normal] Verificar {fn.name}",
+                    title="[Suite global] Ejecutar suite API del repositorio",
                     preconditions="Entorno Node aislado activo.",
-                    inputs={"module": fn.module},
-                    expected_result="Respuesta o renderizado correcto sin errores en consola.",
-                    runner_type=runner,
+                    inputs={"scope": "global"},
+                    expected_result="Suite global API aprobada (resultado global; no marca funciones individuales).",
+                    runner_type=TestRunnerType.api,
                 )
             )
+        if needs_global_playwright:
             plan.append(
                 PlannedTestCase(
-                    functionality_name=fn.name,
-                    category="negative",
-                    title=f"[Negativo] Entradas inválidas en {fn.name}",
+                    functionality_name="",
+                    category="normal",
+                    title="[Suite global] Ejecutar suite Playwright de interfaz",
                     preconditions="Entorno Node aislado activo.",
-                    inputs={"invalid_payload": True},
-                    expected_result="Validación controlada sin caída del servidor ni corrupción.",
-                    runner_type=runner,
+                    inputs={"scope": "global"},
+                    expected_result="Suite global Playwright aprobada (resultado global; no marca funciones individuales).",
+                    runner_type=TestRunnerType.playwright,
                 )
             )
 
@@ -136,7 +184,11 @@ class NodeWebAdapter:
                     category="boundary",
                     title=f"[Regla de negocio] {rule.description[:180]}",
                     preconditions="Regla de negocio confirmada por el usuario.",
-                    inputs={"business_rule_id": str(rule.id), "module": rule.module},
+                    inputs={
+                        "business_rule_id": str(rule.id),
+                        "module": rule.module,
+                        "is_critical": bool(rule.is_critical),
+                    },
                     expected_result=rule.expected_behavior,
                     requires_rule_confirmation=not rule.confirmed_by_user,
                     rule_confirmed=rule.confirmed_by_user,

@@ -34,27 +34,44 @@ def test_register_login_and_rbac_assignment(client: TestClient) -> None:
     )
     assert first.status_code == 201
     assert first.json()["user"]["role"] == "admin"
+    admin_headers = {"Authorization": f"Bearer {first.json()['access_token']}"}
 
-    dup = client.post(
+    # El registro público queda cerrado tras el primer administrador
+    closed = client.post(
         "/api/v1/auth/register",
+        json={
+            "email": "auditor@qastudio.example",
+            "full_name": "Intento Público",
+            "password": "StrongPassword!456",
+        },
+    )
+    assert closed.status_code == 403
+
+    # El administrador crea nuevas cuentas y evita duplicados
+    dup = client.post(
+        "/api/v1/auth/users",
+        headers=admin_headers,
         json={
             "email": "admin@qastudio.example",
             "full_name": "Duplicado",
             "password": "StrongPassword!123",
+            "role": "auditor",
         },
     )
     assert dup.status_code == 409
 
     second = client.post(
-        "/api/v1/auth/register",
+        "/api/v1/auth/users",
+        headers=admin_headers,
         json={
             "email": "auditor@qastudio.example",
             "full_name": "Auditor QA",
             "password": "StrongPassword!456",
+            "role": "auditor",
         },
     )
     assert second.status_code == 201
-    assert second.json()["user"]["role"] == "auditor"
+    assert second.json()["role"] == "auditor"
 
     login = client.post(
         "/api/v1/auth/login",

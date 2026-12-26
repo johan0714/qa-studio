@@ -11,13 +11,13 @@ from app.db.models import (
     FindingSeverity,
     Functionality,
     FunctionalityResult,
-    Project,
     TestRun,
     TestRunStatus,
     User,
 )
 from app.db.session import get_db
 from app.modules.auth.dependencies import get_current_user
+from app.modules.auth.ownership import get_owned_audit_or_404, get_owned_project_or_404
 
 router = APIRouter(prefix="/history", tags=["history"])
 
@@ -33,10 +33,9 @@ _RESULT_RANK: dict[FunctionalityResult, int] = {
 def get_project_audit_history(
     project_id: uuid.UUID,
     db: Annotated[Session, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    current_user: Annotated[User, Depends(get_current_user)],
 ) -> list[dict]:
-    if db.get(Project, project_id) is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Proyecto no encontrado.")
+    get_owned_project_or_404(db, project_id, current_user)
 
     audits = list(
         db.scalars(
@@ -78,15 +77,10 @@ def compare_audits(
     base_audit_id: Annotated[uuid.UUID, Query()],
     target_audit_id: Annotated[uuid.UUID, Query()],
     db: Annotated[Session, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    current_user: Annotated[User, Depends(get_current_user)],
 ) -> dict:
-    base = db.get(Audit, base_audit_id)
-    target = db.get(Audit, target_audit_id)
-    if base is None or target is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Una o ambas auditorías indicadas no existen.",
-        )
+    base = get_owned_audit_or_404(db, base_audit_id, current_user)
+    target = get_owned_audit_or_404(db, target_audit_id, current_user)
     if base.project_id != target.project_id:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

@@ -2,16 +2,17 @@ import uuid
 from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db.models import AIConsentLog, Audit, PlatformAuditLog, User, UserRole
+from app.db.models import AIConsentLog, Audit, PlatformAuditLog, Project, User, UserRole
 from app.db.session import get_db
 from app.modules.ai.provider import ConfigurableAIProvider
 from app.modules.ai.sanitizer import sanitize_for_ai
 from app.modules.auth.dependencies import get_current_user, require_roles
+from app.modules.auth.ownership import get_owned_audit_or_404
 
 router = APIRouter(prefix="/ai", tags=["ai"])
 
@@ -53,8 +54,7 @@ def record_ai_consent(
     db: Annotated[Session, Depends(get_db)],
     current_user: Annotated[User, Depends(require_roles(UserRole.admin, UserRole.auditor))],
 ) -> AIConsentResponse:
-    if db.get(Audit, payload.audit_id) is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Auditoría no encontrada.")
+    get_owned_audit_or_404(db, payload.audit_id, current_user)
 
     provider = ConfigurableAIProvider()
     sanitized = sanitize_for_ai(payload.sample_content)
@@ -89,10 +89,16 @@ def record_ai_consent(
 @router.get("/consents", response_model=list[AIConsentResponse])
 def list_ai_consents(
     db: Annotated[Session, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    current_user: Annotated[User, Depends(get_current_user)],
     audit_id: Annotated[uuid.UUID | None, Query()] = None,
 ) -> list[AIConsentResponse]:
-    stmt = select(AIConsentLog).order_by(AIConsentLog.created_at.desc())
+    stmt = (
+        select(AIConsentLog)
+        .join(Audit, AIConsentLog.audit_id == Audit.id)
+        .join(Project, Audit.project_id == Project.id)
+        .where(Project.owner_id == current_user.id)
+        .order_by(AIConsentLog.created_at.desc())
+    )
     if audit_id is not None:
         stmt = stmt.where(AIConsentLog.audit_id == audit_id)
     return [AIConsentResponse.model_validate(item) for item in db.scalars(stmt).all()]

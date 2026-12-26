@@ -69,7 +69,10 @@ def evaluate_verdict(
 
     phase_map = {p.phase_number: p.status for p in phases}
     env_or_exec_failed = phase_map.get(3) == PhaseStatus.failed or phase_map.get(5) == PhaseStatus.failed
-    executed_runs = [r for r in test_runs if r.status != TestRunStatus.not_run]
+    effective_runs = [
+        r for r in test_runs if r.status in {TestRunStatus.passed, TestRunStatus.failed}
+    ]
+    env_error_runs = [r for r in test_runs if r.status == TestRunStatus.error]
 
     if open_critical_bugs:
         return VerdictEvaluation(
@@ -95,6 +98,20 @@ def evaluate_verdict(
             not_tested_critical_count=len(not_tested_critical),
         )
 
+    if not effective_runs:
+        reason = (
+            f"No se pudo ejecutar ninguna prueba de forma efectiva: "
+            f"{len(env_error_runs)} ejecución(es) fallaron por error de entorno del sandbox."
+            if env_error_runs
+            else "No se ejecutó ninguna prueba verificable en entorno aislado."
+        )
+        return VerdictEvaluation(
+            verdict=AuditVerdict.not_approved,
+            reason=reason,
+            open_critical_count=0,
+            not_tested_critical_count=len(not_tested_critical),
+        )
+
     if not_tested_critical:
         return VerdictEvaluation(
             verdict=AuditVerdict.approved_with_conditions,
@@ -104,14 +121,6 @@ def evaluate_verdict(
             ),
             open_critical_count=0,
             not_tested_critical_count=len(not_tested_critical),
-        )
-
-    if not executed_runs:
-        return VerdictEvaluation(
-            verdict=AuditVerdict.approved_with_conditions,
-            reason="No se ejecutaron pruebas verificables en entorno aislado.",
-            open_critical_count=0,
-            not_tested_critical_count=0,
         )
 
     if open_high_or_medium_bugs or open_risks:

@@ -38,6 +38,7 @@ from app.modules.audits.schemas import (
     TestCaseResponse,
 )
 from app.modules.auth.dependencies import get_current_user, require_roles
+from app.modules.auth.ownership import get_owned_audit_or_404, get_owned_project_or_404
 from app.modules.engine.executor import UnconfirmedRulesError, run_execution_phases_f5_and_f8
 from app.modules.engine.orchestrator import emit_event, run_planning_phases_f1_to_f4
 from app.modules.engine.phases import AUDIT_PHASE_DEFINITIONS, initial_phase_status
@@ -45,13 +46,6 @@ from app.modules.sandbox.manager import SandboxUnavailableError
 from app.modules.sandbox.redaction import redact_secrets
 
 router = APIRouter(prefix="/audits", tags=["audits"])
-
-
-def _get_audit_or_404(db: Session, audit_id: uuid.UUID) -> Audit:
-    audit = db.get(Audit, audit_id)
-    if audit is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Auditoría no encontrada.")
-    return audit
 
 
 def _build_audit_detail(db: Session, audit: Audit) -> AuditDetailResponse:
@@ -82,10 +76,15 @@ def _build_audit_detail(db: Session, audit: Audit) -> AuditDetailResponse:
 @router.get("", response_model=list[AuditResponse])
 def list_audits(
     db: Annotated[Session, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    current_user: Annotated[User, Depends(get_current_user)],
     project_id: Annotated[uuid.UUID | None, Query()] = None,
 ) -> list[AuditResponse]:
-    stmt = select(Audit).order_by(Audit.created_at.desc())
+    stmt = (
+        select(Audit)
+        .join(Project, Audit.project_id == Project.id)
+        .where(Project.owner_id == current_user.id)
+        .order_by(Audit.created_at.desc())
+    )
     if project_id is not None:
         stmt = stmt.where(Audit.project_id == project_id)
     audits = db.scalars(stmt).all()
@@ -98,9 +97,7 @@ def create_audit(
     db: Annotated[Session, Depends(get_db)],
     current_user: Annotated[User, Depends(require_roles(UserRole.admin, UserRole.auditor))],
 ) -> AuditDetailResponse:
-    project = db.get(Project, payload.project_id)
-    if project is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Proyecto no encontrado.")
+    project = get_owned_project_or_404(db, payload.project_id, current_user)
 
     target_branch = (payload.branch or project.target_branch or "main").strip()
     config_snapshot = {
@@ -161,9 +158,9 @@ def create_audit(
 def get_audit_detail(
     audit_id: uuid.UUID,
     db: Annotated[Session, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    current_user: Annotated[User, Depends(get_current_user)],
 ) -> AuditDetailResponse:
-    audit = _get_audit_or_404(db, audit_id)
+    audit = get_owned_audit_or_404(db, audit_id, current_user)
     return _build_audit_detail(db, audit)
 
 
@@ -171,16 +168,17 @@ def get_audit_detail(
 def get_audit_progress(
     audit_id: uuid.UUID,
     db: Annotated[Session, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    current_user: Annotated[User, Depends(get_current_user)],
 ) -> AuditProgressResponse:
-    audit = _get_audit_or_404(db, audit_id)
+    audit = get_owned_audit_or_404(db, audit_id, current_user)
     planned = db.scalar(select(func.count(TestCase.id)).where(TestCase.audit_id == audit.id)) or 0
     runs = list(db.scalars(select(TestRun).where(TestRun.audit_id == audit.id)).all())
 
-    executed = sum(1 for r in runs if r.status != TestRunStatus.not_run)
+    attempted = sum(1 for r in runs if r.status != TestRunStatus.not_run)
     passed = sum(1 for r in runs if r.status == TestRunStatus.passed)
     failed = sum(1 for r in runs if r.status == TestRunStatus.failed)
-    pending = max(0, planned - executed)
+    executed = passed + failed
+    pending = max(0, planned - attempted)
 
     findings_count = db.scalar(select(func.count(Finding.id)).where(Finding.audit_id == audit.id)) or 0
     critical_count = (
@@ -231,11 +229,11 @@ def get_audit_progress(
 def stream_audit_events(
     audit_id: uuid.UUID,
     db: Annotated[Session, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    current_user: Annotated[User, Depends(get_current_user)],
     after_id: Annotated[int, Query(ge=0)] = 0,
     last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
 ) -> StreamingResponse:
-    audit = _get_audit_or_404(db, audit_id)
+    audit = get_owned_audit_or_404(db, audit_id, current_user)
     cursor = after_id
     if last_event_id and last_event_id.isdigit():
         cursor = max(cursor, int(last_event_id))
@@ -272,9 +270,9 @@ def stream_audit_events(
 def download_audit_logs(
     audit_id: uuid.UUID,
     db: Annotated[Session, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    current_user: Annotated[User, Depends(get_current_user)],
 ) -> Response:
-    audit = _get_audit_or_404(db, audit_id)
+    audit = get_owned_audit_or_404(db, audit_id, current_user)
     events = list(
         db.scalars(
             select(AuditEvent).where(AuditEvent.audit_id == audit.id).order_by(AuditEvent.id.asc())
@@ -302,17 +300,15 @@ def download_audit_logs(
 def run_audit_planning(
     audit_id: uuid.UUID,
     db: Annotated[Session, Depends(get_db)],
-    _: Annotated[User, Depends(require_roles(UserRole.admin, UserRole.auditor))],
+    current_user: Annotated[User, Depends(require_roles(UserRole.admin, UserRole.auditor))],
 ) -> AuditDetailResponse:
-    audit = _get_audit_or_404(db, audit_id)
+    audit = get_owned_audit_or_404(db, audit_id, current_user)
     if audit.status == AuditStatus.cancelled:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="No se puede planificar una auditoría cancelada.",
         )
-    project = db.get(Project, audit.project_id)
-    if project is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Proyecto no encontrado.")
+    project = get_owned_project_or_404(db, audit.project_id, current_user)
 
     run_planning_phases_f1_to_f4(db=db, audit=audit, project=project)
     return _build_audit_detail(db, audit)
@@ -322,17 +318,15 @@ def run_audit_planning(
 def run_audit_execution(
     audit_id: uuid.UUID,
     db: Annotated[Session, Depends(get_db)],
-    _: Annotated[User, Depends(require_roles(UserRole.admin, UserRole.auditor))],
+    current_user: Annotated[User, Depends(require_roles(UserRole.admin, UserRole.auditor))],
 ) -> AuditDetailResponse:
-    audit = _get_audit_or_404(db, audit_id)
+    audit = get_owned_audit_or_404(db, audit_id, current_user)
     if audit.status == AuditStatus.cancelled:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="No se puede ejecutar una auditoría cancelada.",
         )
-    project = db.get(Project, audit.project_id)
-    if project is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Proyecto no encontrado.")
+    project = get_owned_project_or_404(db, audit.project_id, current_user)
 
     try:
         run_execution_phases_f5_and_f8(db=db, audit=audit, project=project)
@@ -352,7 +346,7 @@ def confirm_audit_rules(
     db: Annotated[Session, Depends(get_db)],
     current_user: Annotated[User, Depends(require_roles(UserRole.admin, UserRole.auditor))],
 ) -> AuditDetailResponse:
-    audit = _get_audit_or_404(db, audit_id)
+    audit = get_owned_audit_or_404(db, audit_id, current_user)
     now = datetime.now(UTC)
 
     rules_stmt = select(ProjectBusinessRule).where(
@@ -404,7 +398,7 @@ def cancel_audit(
     db: Annotated[Session, Depends(get_db)],
     current_user: Annotated[User, Depends(require_roles(UserRole.admin, UserRole.auditor))],
 ) -> AuditDetailResponse:
-    audit = _get_audit_or_404(db, audit_id)
+    audit = get_owned_audit_or_404(db, audit_id, current_user)
     if audit.status in {AuditStatus.completed, AuditStatus.cancelled}:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -440,7 +434,7 @@ def pause_audit(
     db: Annotated[Session, Depends(get_db)],
     current_user: Annotated[User, Depends(require_roles(UserRole.admin, UserRole.auditor))],
 ) -> AuditDetailResponse:
-    audit = _get_audit_or_404(db, audit_id)
+    audit = get_owned_audit_or_404(db, audit_id, current_user)
     if audit.status not in {AuditStatus.queued, AuditStatus.running}:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -475,7 +469,7 @@ def resume_audit(
     db: Annotated[Session, Depends(get_db)],
     current_user: Annotated[User, Depends(require_roles(UserRole.admin, UserRole.auditor))],
 ) -> AuditDetailResponse:
-    audit = _get_audit_or_404(db, audit_id)
+    audit = get_owned_audit_or_404(db, audit_id, current_user)
     if audit.status != AuditStatus.paused:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

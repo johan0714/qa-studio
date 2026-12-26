@@ -1,12 +1,11 @@
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.models import (
-    Audit,
     Evidence,
     Finding,
     FindingKind,
@@ -19,6 +18,11 @@ from app.db.models import (
 )
 from app.db.session import get_db
 from app.modules.auth.dependencies import get_current_user, require_roles
+from app.modules.auth.ownership import (
+    get_owned_audit_or_404,
+    get_owned_finding_or_404,
+    get_owned_project_or_404,
+)
 from app.modules.evidences.schemas import EvidenceResponse
 from app.modules.findings.schemas import (
     FindingCreateRequest,
@@ -35,14 +39,19 @@ router = APIRouter(prefix="/findings", tags=["findings"])
 @router.get("", response_model=list[FindingResponse])
 def list_findings(
     db: Annotated[Session, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    current_user: Annotated[User, Depends(get_current_user)],
     project_id: Annotated[uuid.UUID | None, Query()] = None,
     audit_id: Annotated[uuid.UUID | None, Query()] = None,
     severity: Annotated[FindingSeverity | None, Query()] = None,
     finding_status: Annotated[FindingStatus | None, Query(alias="status")] = None,
     finding_kind: Annotated[FindingKind | None, Query()] = None,
 ) -> list[FindingResponse]:
-    stmt = select(Finding).order_by(Finding.created_at.desc())
+    stmt = (
+        select(Finding)
+        .join(Project, Finding.project_id == Project.id)
+        .where(Project.owner_id == current_user.id)
+        .order_by(Finding.created_at.desc())
+    )
     if project_id is not None:
         stmt = stmt.where(Finding.project_id == project_id)
     if audit_id is not None:
@@ -62,12 +71,8 @@ def create_finding(
     db: Annotated[Session, Depends(get_db)],
     current_user: Annotated[User, Depends(require_roles(UserRole.admin, UserRole.auditor))],
 ) -> FindingResponse:
-    audit = db.get(Audit, payload.audit_id)
-    if audit is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Auditoría no encontrada.")
-    project = db.get(Project, audit.project_id)
-    if project is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Proyecto no encontrado.")
+    audit = get_owned_audit_or_404(db, payload.audit_id, current_user)
+    project = get_owned_project_or_404(db, audit.project_id, current_user)
 
     code = generate_finding_code(db, project)
     fingerprint = compute_finding_fingerprint(
@@ -116,11 +121,9 @@ def create_finding(
 def get_finding_detail(
     finding_id: uuid.UUID,
     db: Annotated[Session, Depends(get_db)],
-    _: Annotated[User, Depends(get_current_user)],
+    current_user: Annotated[User, Depends(get_current_user)],
 ) -> FindingDetailResponse:
-    finding = db.get(Finding, finding_id)
-    if finding is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Hallazgo no encontrado.")
+    finding = get_owned_finding_or_404(db, finding_id, current_user)
     evidences = db.scalars(
         select(Evidence)
         .where(Evidence.finding_id == finding.id)
@@ -139,9 +142,7 @@ def update_finding(
     db: Annotated[Session, Depends(get_db)],
     current_user: Annotated[User, Depends(require_roles(UserRole.admin, UserRole.auditor))],
 ) -> FindingResponse:
-    finding = db.get(Finding, finding_id)
-    if finding is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Hallazgo no encontrado.")
+    finding = get_owned_finding_or_404(db, finding_id, current_user)
 
     data = payload.model_dump(exclude_unset=True)
     for field, value in data.items():
