@@ -374,6 +374,11 @@ export function AuditsView({ user }: { user: User | null }) {
                       detail.audit.status === "cancelled" ||
                       detail.test_cases.length === 0
                     }
+                    title={
+                      detail.test_cases.length === 0
+                        ? "Primero completa F1–F4 para generar el plan de pruebas antes de ejecutar F5–F10."
+                        : "Ejecutar pruebas aisladas en el Runner (F5–F10)"
+                    }
                     onClick={() => void handleAction("execute")}
                     className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50"
                   >
@@ -484,6 +489,42 @@ export function AuditsView({ user }: { user: User | null }) {
                   </div>
                 </div>
               )}
+
+              {(() => {
+                const failedEvent = [...detail.events]
+                  .reverse()
+                  .find((ev) => ev.event_type === "phase.failed" || ev.level === "error");
+                const hasFailedPhase =
+                  detail.audit.status === "failed" ||
+                  detail.phases.some((ph) => ph.status === "failed");
+                if (!hasFailedPhase && detail.test_cases.length > 0) return null;
+                if (hasFailedPhase) {
+                  return (
+                    <div
+                      role="alert"
+                      className="border-b border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-800"
+                    >
+                      <div className="font-semibold">
+                        Auditoría detenida por error en una fase
+                        {detail.test_cases.length === 0
+                          ? " — F5–F10 permanecerá deshabilitado hasta completar F1–F4 con plan de pruebas."
+                          : "."}
+                      </div>
+                      {failedEvent && (
+                        <div className="mt-0.5 font-mono text-[11px] text-red-700">
+                          [F{failedEvent.phase_number}] {failedEvent.message}
+                        </div>
+                      )}
+                    </div>
+                  );
+                }
+                return (
+                  <div className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-800">
+                    Sin plan de pruebas generado todavía. Ejecuta <strong>Ejecutar F1–F4</strong>{" "}
+                    para habilitar <strong>Ejecutar F5–F10</strong>.
+                  </div>
+                );
+              })()}
 
               <div className="flex border-b border-slate-200 px-4">
                 {(

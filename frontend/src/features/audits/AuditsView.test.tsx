@@ -206,4 +206,39 @@ describe("AuditsView", () => {
     await user.click(screen.getByRole("button", { name: "Ejecutar F1–F4" }));
     expect(await screen.findByText("Runner gVisor no disponible")).toBeInTheDocument();
   });
+
+  it("explica por qué F5–F10 está deshabilitado cuando falla Fase 3 y no hay plan", async () => {
+    const failedDetail: AuditDetail = {
+      ...DETAIL,
+      audit: { ...DETAIL.audit, status: "failed", current_phase: 3 },
+      phases: [
+        { id: "ph-3", phase_number: 3, name: "Preparación del entorno aislado", status: "failed", started_at: null, finished_at: null, summary: {} },
+      ],
+      test_cases: [],
+      events: [
+        {
+          id: 99,
+          phase_number: 3,
+          level: "error",
+          event_type: "phase.failed",
+          message: "Fase 3 fallida (fail-closed): RUNNER_URL no configurado.",
+          payload: {},
+          created_at: "2026-12-26T15:55:32Z",
+        },
+      ],
+    };
+    vi.spyOn(api, "listAudits").mockResolvedValueOnce([failedDetail.audit]);
+    vi.spyOn(api, "getAuditDetail").mockResolvedValueOnce(failedDetail);
+    vi.spyOn(api, "getAuditProgress").mockResolvedValueOnce({
+      ...PROGRESS,
+      status: "failed",
+      planned_tests: 0,
+      pending_tests: 0,
+      progress_percent: null,
+    });
+
+    render(<AuditsView user={USER} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/RUNNER_URL no configurado/);
+    expect(screen.getByRole("button", { name: "Ejecutar F5–F10" })).toBeDisabled();
+  });
 });

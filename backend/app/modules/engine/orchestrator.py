@@ -24,7 +24,11 @@ from app.modules.engine.adapters.registry import select_adapter
 from app.modules.github.router import resolve_token_for_installation
 from app.modules.github.service import GitHubIntegrationError, fetch_repo_tree
 from app.modules.projects.detector import detect_stack_from_files
-from app.modules.sandbox.manager import SandboxManager, get_default_sandbox_manager
+from app.modules.sandbox.manager import (
+    SandboxManager,
+    get_default_sandbox_manager,
+    inspect_host_sandbox_capability,
+)
 from app.modules.sandbox.policy import SandboxLimits, SandboxSpec, validate_sandbox_spec
 
 
@@ -204,26 +208,33 @@ def run_planning_phases_f1_to_f4(
 
     allow_plan_without_sandbox = bool(audit.config_snapshot.get("allow_plan_without_sandbox", False))
     if not manager.is_available():
+        diag_reason = ""
+        if sandbox_manager is None:
+            cap = inspect_host_sandbox_capability()
+            diag_reason = str(cap.get("reason") or "").strip()
         p3.finished_at = datetime.now(UTC)
         if allow_plan_without_sandbox:
             p3.status = PhaseStatus.skipped
             p3.summary = {
                 "sandbox_ready": False,
-                "reason": "Sandbox Linux (gVisor/microVM) no disponible en este host; omitido únicamente para generar el plan F4.",
+                "reason": diag_reason
+                or "Sandbox Linux (gVisor/microVM) no disponible en este host; omitido únicamente para generar el plan F4.",
             }
             emit_event(
                 db,
                 audit.id,
                 3,
                 "phase.skipped",
-                "Fase 3 omitida en modo planificación: no hay sandbox Linux aislado disponible en este host.",
+                "Fase 3 omitida en modo planificación: no hay sandbox Linux aislado disponible en este host."
+                + (f" Detalle: {diag_reason}" if diag_reason else ""),
                 level="warning",
             )
         else:
             p3.status = PhaseStatus.failed
             p3.summary = {
                 "sandbox_ready": False,
-                "reason": "Fail-closed (Sección 13): no existe runtime Linux aislado (gVisor/microVM) en este host.",
+                "reason": diag_reason
+                or "Fail-closed (Sección 13): no existe runtime Linux aislado (gVisor/microVM) en este host.",
             }
             audit.status = AuditStatus.failed
             audit.finished_at = datetime.now(UTC)
@@ -232,7 +243,8 @@ def run_planning_phases_f1_to_f4(
                 audit.id,
                 3,
                 "phase.failed",
-                "Fase 3 fallida (fail-closed): no hay entorno Linux aislado disponible para ejecutar código de terceros.",
+                "Fase 3 fallida (fail-closed): no hay entorno Linux aislado disponible para ejecutar código de terceros."
+                + (f" Detalle: {diag_reason}" if diag_reason else ""),
                 level="error",
             )
             db.commit()
