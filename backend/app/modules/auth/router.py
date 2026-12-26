@@ -1,12 +1,19 @@
+import hmac
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import func, select
+from fastapi import APIRouter, Depends, Header, HTTPException, status
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.core.security import create_access_token, hash_password, verify_password
 from app.db.models import PlatformAuditLog, User, UserRole
 from app.db.session import get_db
+from app.modules.auth.bootstrap import (
+    BootstrapAlreadyCompletedError,
+    bootstrap_initial_admin,
+    is_system_bootstrapped,
+)
 from app.modules.auth.dependencies import get_current_user, require_roles
 from app.modules.auth.schemas import (
     AdminUserCreateRequest,
@@ -21,9 +28,14 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 
 @router.get("/registration-status")
 def get_registration_status(db: Annotated[Session, Depends(get_db)]) -> dict:
-    """Informa si el registro público inicial sigue abierto (solo cuando aún no hay usuarios)."""
-    total_users = db.scalar(select(func.count(User.id))) or 0
-    return {"public_registration_open": total_users == 0}
+    """Informa estado del registro público (siempre cerrado) y del bootstrap controlado."""
+    settings = get_settings()
+    bootstrapped = is_system_bootstrapped(db)
+    return {
+        "public_registration_open": False,
+        "bootstrap_required": not bootstrapped,
+        "bootstrap_token_configured": len(settings.bootstrap_token) >= 24,
+    }
 
 
 @router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
@@ -31,36 +43,59 @@ def register(
     payload: UserRegisterRequest,
     db: Annotated[Session, Depends(get_db)],
 ) -> TokenResponse:
-    # Solo el primer usuario del sistema puede registrarse públicamente (recibe rol admin).
-    # Los demás usuarios deben ser creados explícitamente por un administrador en POST /auth/users.
-    total_users = db.scalar(select(func.count(User.id))) or 0
-    if total_users > 0:
+    """El registro público está permanentemente deshabilitado (Fase 2).
+
+    Nunca se debe otorgar el rol administrador a través de un registro público abierto.
+    La inicialización del administrador inicial ocurre exclusivamente mediante el proceso
+    de bootstrap controlado (`POST /api/v1/auth/bootstrap` con `X-Bootstrap-Token` o CLI
+    `python -m app.modules.auth.bootstrap_admin`), y las cuentas adicionales las crea un
+    administrador en `POST /api/v1/auth/users`.
+    """
+    _ = payload, db
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=(
+            "El registro público está deshabilitado. La inicialización del administrador "
+            "requiere el proceso controlado de bootstrap y las cuentas nuevas las crea un administrador."
+        ),
+    )
+
+
+@router.post("/bootstrap", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
+def bootstrap_admin_endpoint(
+    payload: UserRegisterRequest,
+    db: Annotated[Session, Depends(get_db)],
+    x_bootstrap_token: Annotated[str | None, Header(alias="X-Bootstrap-Token")] = None,
+) -> TokenResponse:
+    """Inicialización atómica y controlada del único administrador inicial."""
+    settings = get_settings()
+    expected = settings.bootstrap_token
+    if len(expected) < 24:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                "Bootstrap por API deshabilitado: configura BOOTSTRAP_TOKEN (>= 24 caracteres) "
+                "o utiliza el CLI `python -m app.modules.auth.bootstrap_admin`."
+            ),
+        )
+    if not x_bootstrap_token or not hmac.compare_digest(x_bootstrap_token, expected):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="El registro público está cerrado. Solicita a un administrador que cree tu cuenta.",
+            detail="Token de bootstrap inválido o ausente.",
         )
 
-    user = User(
-        email=payload.email.lower(),
-        full_name=payload.full_name.strip(),
-        password_hash=hash_password(payload.password),
-        role=UserRole.admin,
-        is_active=True,
-    )
-    db.add(user)
-    db.flush()
-
-    db.add(
-        PlatformAuditLog(
-            actor_user_id=user.id,
-            action="auth.register",
-            resource_type="user",
-            resource_id=str(user.id),
-            metadata_json={"role": UserRole.admin.value},
+    try:
+        user = bootstrap_initial_admin(
+            db,
+            email=payload.email,
+            full_name=payload.full_name,
+            password=payload.password,
+            method="api_bootstrap",
         )
-    )
-    db.commit()
-    db.refresh(user)
+    except BootstrapAlreadyCompletedError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
     token = create_access_token(subject=str(user.id), role=user.role.value)
     return TokenResponse(access_token=token, user=UserResponse.model_validate(user))

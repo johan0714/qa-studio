@@ -1,8 +1,12 @@
+import os
+
 import pytest
 from fastapi.testclient import TestClient
 
 from app.core.config import Settings
 from app.core.security import decrypt_secret, encrypt_secret
+
+_BOOTSTRAP_HEADERS = {"X-Bootstrap-Token": os.environ["BOOTSTRAP_TOKEN"]}
 
 
 def test_health_endpoint(client: TestClient) -> None:
@@ -25,7 +29,8 @@ def test_system_status_honest_defaults(client: TestClient) -> None:
 
 def test_register_login_and_rbac_assignment(client: TestClient) -> None:
     first = client.post(
-        "/api/v1/auth/register",
+        "/api/v1/auth/bootstrap",
+        headers=_BOOTSTRAP_HEADERS,
         json={
             "email": "admin@qastudio.example",
             "full_name": "Admin Inicial",

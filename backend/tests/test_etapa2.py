@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import pytest
@@ -8,7 +9,8 @@ from app.modules.ai.sanitizer import sanitize_for_ai, wrap_untrusted_repo_data
 
 def _auth_headers(client: TestClient, email: str) -> dict:
     resp = client.post(
-        "/api/v1/auth/register",
+        "/api/v1/auth/bootstrap",
+        headers={"X-Bootstrap-Token": os.environ["BOOTSTRAP_TOKEN"]},
         json={"email": email, "full_name": "QA Lead", "password": "StrongPassword!123"},
     )
     assert resp.status_code == 201

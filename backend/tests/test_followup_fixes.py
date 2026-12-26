@@ -1,5 +1,6 @@
 """Pruebas para los 5 ajustes de seguimiento de QA Studio."""
 
+import os
 import uuid
 from pathlib import Path
 
@@ -44,7 +45,8 @@ def test_followup1_any_failed_test_including_global_suite_produces_not_approved(
 
     # 1b. Flujo E2E: prueba específica en verde, pero suite global `pytest -q` falla -> informe NO APROBADO
     reg = client.post(
-        "/api/v1/auth/register",
+        "/api/v1/auth/bootstrap",
+        headers={"X-Bootstrap-Token": os.environ["BOOTSTRAP_TOKEN"]},
         json={
             "email": "fu1@qastudio.example",
             "full_name": "QA Admin",
@@ -253,15 +255,17 @@ def test_followup4_launcher_runs_alembic_upgrade_head_before_uvicorn() -> None:
 
 
 def test_followup5_registration_status_endpoint_and_admin_users_ui(client: TestClient) -> None:
-    """Punto 5: estado de registro público + pantalla de administración de usuarios."""
-    # 1. Antes del primer usuario, el registro público está abierto
+    """Punto 5: registro público siempre cerrado, bootstrap controlado + pantalla de usuarios admin."""
+    # 1. Antes del bootstrap, el registro público ya está cerrado y se requiere bootstrap controlado
     before = client.get("/api/v1/auth/registration-status")
     assert before.status_code == 200
-    assert before.json() == {"public_registration_open": True}
+    assert before.json()["public_registration_open"] is False
+    assert before.json()["bootstrap_required"] is True
 
-    # 2. Al registrarse el primer admin, el registro público se cierra
+    # 2. Al completar el bootstrap controlado, bootstrap_required pasa a False
     reg = client.post(
-        "/api/v1/auth/register",
+        "/api/v1/auth/bootstrap",
+        headers={"X-Bootstrap-Token": os.environ["BOOTSTRAP_TOKEN"]},
         json={
             "email": "admin-ui@qastudio.example",
             "full_name": "Admin UI",
@@ -273,7 +277,8 @@ def test_followup5_registration_status_endpoint_and_admin_users_ui(client: TestC
 
     after = client.get("/api/v1/auth/registration-status")
     assert after.status_code == 200
-    assert after.json() == {"public_registration_open": False}
+    assert after.json()["public_registration_open"] is False
+    assert after.json()["bootstrap_required"] is False
 
     # 3. El administrador crea y lista usuarios; un auditor recibe 403
     created = client.post(

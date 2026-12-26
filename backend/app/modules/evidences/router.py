@@ -5,10 +5,17 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db.models import Audit, Evidence, Finding, Project, User, UserRole
+from app.db.models import Audit, Evidence, Project, User, UserRole
 from app.db.session import get_db
 from app.modules.auth.dependencies import get_current_user, require_roles
-from app.modules.auth.ownership import get_owned_audit_or_404, get_owned_evidence_or_404
+from app.modules.auth.ownership import (
+    get_owned_audit_or_404,
+    get_owned_evidence_or_404,
+    get_owned_finding_for_audit_or_404,
+    get_owned_finding_or_404,
+    get_owned_test_run_for_audit_or_404,
+    get_owned_test_run_or_404,
+)
 from app.modules.evidences.schemas import EvidenceCreateTextRequest, EvidenceResponse
 from app.modules.evidences.storage import LocalEvidenceStorage
 
@@ -31,10 +38,13 @@ def list_evidences(
         .order_by(Evidence.created_at.desc())
     )
     if audit_id is not None:
+        get_owned_audit_or_404(db, audit_id, current_user)
         stmt = stmt.where(Evidence.audit_id == audit_id)
     if finding_id is not None:
+        get_owned_finding_or_404(db, finding_id, current_user)
         stmt = stmt.where(Evidence.finding_id == finding_id)
     if test_run_id is not None:
+        get_owned_test_run_or_404(db, test_run_id, current_user)
         stmt = stmt.where(Evidence.test_run_id == test_run_id)
     return [EvidenceResponse.model_validate(e) for e in db.scalars(stmt).all()]
 
@@ -47,11 +57,9 @@ def create_text_evidence(
 ) -> EvidenceResponse:
     audit = get_owned_audit_or_404(db, payload.audit_id, current_user)
     if payload.finding_id is not None:
-        finding = db.get(Finding, payload.finding_id)
-        if finding is None or finding.audit_id != audit.id:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND, detail="Hallazgo no encontrado."
-            )
+        get_owned_finding_for_audit_or_404(db, payload.finding_id, audit.id, current_user)
+    if payload.test_run_id is not None:
+        get_owned_test_run_for_audit_or_404(db, payload.test_run_id, audit.id, current_user)
 
     storage = LocalEvidenceStorage()
     blob = storage.save_text(

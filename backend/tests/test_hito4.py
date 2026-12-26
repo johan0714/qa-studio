@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import pytest
@@ -13,7 +14,8 @@ from app.modules.sandbox.policy import SandboxSpec
 
 def _auth_headers(client: TestClient, email: str) -> dict:
     resp = client.post(
-        "/api/v1/auth/register",
+        "/api/v1/auth/bootstrap",
+        headers={"X-Bootstrap-Token": os.environ["BOOTSTRAP_TOKEN"]},
         json={"email": email, "full_name": "QA Engineer", "password": "StrongPassword!123"},
     )
     assert resp.status_code == 201

@@ -75,6 +75,7 @@ def build_and_save_report(
             "commit_sha": audit.commit_sha,
         },
         "verdict": evaluation.verdict.value,
+        "gate_status": evaluation.gate_status,
         "verdict_reason": evaluation.reason,
         "test_matrix": {
             "planned": len(test_cases),

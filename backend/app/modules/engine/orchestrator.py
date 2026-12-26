@@ -24,7 +24,7 @@ from app.modules.engine.adapters.registry import select_adapter
 from app.modules.github.router import resolve_token_for_installation
 from app.modules.github.service import GitHubIntegrationError, fetch_repo_tree
 from app.modules.projects.detector import detect_stack_from_files
-from app.modules.sandbox.manager import FailClosedSandboxManager, SandboxManager
+from app.modules.sandbox.manager import SandboxManager, get_default_sandbox_manager
 from app.modules.sandbox.policy import SandboxLimits, SandboxSpec, validate_sandbox_spec
 
 
@@ -68,7 +68,7 @@ def run_planning_phases_f1_to_f4(
     sandbox_manager: SandboxManager | None = None,
 ) -> Audit:
     """Ejecuta F1 (Reconocimiento), F2 (Arquitectura), F3 (Entorno aislado) y F4 (Plan de pruebas)."""
-    manager = sandbox_manager or FailClosedSandboxManager()
+    manager = sandbox_manager or get_default_sandbox_manager()
     settings = get_settings()
 
     audit.status = AuditStatus.running

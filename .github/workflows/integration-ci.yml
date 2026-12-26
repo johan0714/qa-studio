@@ -1,0 +1,76 @@
+name: Integration CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  api-and-security-integration:
+    name: API, Auth Bootstrap, Ownership Isolation, Quality Gate & Runner Contract
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: qa_studio_int
+          POSTGRES_PASSWORD: ci_ephemeral_int_password
+          POSTGRES_DB: qa_studio_int
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U qa_studio_int -d qa_studio_int"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install backend and runner dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e "./backend[dev,postgres]" -r runner/service/requirements.txt
+
+      - name: Run migrations on PostgreSQL 16
+        working-directory: backend
+        env:
+          DATABASE_URL: postgresql+psycopg://qa_studio_int:ci_ephemeral_int_password@127.0.0.1:5432/qa_studio_int
+          ENVIRONMENT: test
+          SECRET_KEY: ci-integration-secret-key-at-least-32-chars
+        run: alembic upgrade head
+
+      - name: Run API, Bootstrap, Ownership, Quality Gate & Backend-Runner Integration Suite
+        working-directory: backend
+        env:
+          ENVIRONMENT: test
+        run: >-
+          pytest -v
+          tests/test_admin_bootstrap.py
+          tests/test_ownership_isolation.py
+          tests/test_quality_gate_hardening.py
+          tests/test_runner_separation.py
+          tests/test_gvisor_capability.py
+          tests/test_runtime_staging_and_gate.py

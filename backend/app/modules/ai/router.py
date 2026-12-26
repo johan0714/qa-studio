@@ -100,5 +100,6 @@ def list_ai_consents(
         .order_by(AIConsentLog.created_at.desc())
     )
     if audit_id is not None:
+        get_owned_audit_or_404(db, audit_id, current_user)
         stmt = stmt.where(AIConsentLog.audit_id == audit_id)
     return [AIConsentResponse.model_validate(item) for item in db.scalars(stmt).all()]

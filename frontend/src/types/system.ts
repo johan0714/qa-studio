@@ -28,6 +28,12 @@ export interface SystemStatusResponse {
   sandbox: {
     configured_runtime: string;
     allow_unsandboxed_dev_runner: boolean;
+    runner_configured?: boolean;
+    runner_reachable?: boolean;
+    runtime_detected?: boolean;
+    runtime_registered?: boolean;
+    runtime_tested?: boolean;
+    ready_for_production?: boolean;
     ready: boolean;
     note: string;
   };

@@ -1,3 +1,5 @@
+import os
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -7,7 +9,8 @@ from app.modules.projects.detector import detect_stack_from_files
 
 def _register_and_get_headers(client: TestClient, email: str, password: str = "StrongPass!123") -> dict:
     resp = client.post(
-        "/api/v1/auth/register",
+        "/api/v1/auth/bootstrap",
+        headers={"X-Bootstrap-Token": os.environ["BOOTSTRAP_TOKEN"]},
         json={"email": email, "full_name": "Usuario Test", "password": password},
     )
     assert resp.status_code == 201

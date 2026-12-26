@@ -2,65 +2,46 @@
 
 Plataforma modular de auditoría, pruebas automatizadas y control de calidad de software con ejecución aislada de código de terceros.
 
-## Estado actual
+## Arquitectura real
 
-Monolito modular operativo con plano de control (FastAPI + React/TypeScript) y plano de ejecución aislado (Docker + gVisor `runsc`):
+QA Studio separa estrictamente el **Plano de Control** del **Plano de Ejecución**:
 
-- **Acceso y aislamiento multiusuario:** registro público cerrado tras el primer administrador (`POST /api/v1/auth/register`); los demás usuarios se crean exclusivamente por un administrador (`POST /api/v1/auth/users`). Cada usuario accede únicamente a sus propios proyectos, auditorías, hallazgos, evidencias, informes, historial y consentimientos de IA.
-- **Módulo de proyectos y GitHub (solo lectura):** registro de proyectos, detección automática de stack y ramas, variables de entorno cifradas (Fernet) y reglas de negocio con confirmación explícita.
-- **Motor de auditoría (F1–F11):**
-  - **F1–F4:** reconocimiento del commit exacto, inventario de funcionalidades detectadas por código, verificación fail-closed del entorno aislado y planificación de pruebas (separando pruebas específicas por funcionalidad de suites globales).
-  - **F5–F10:** descarga y copia obligatoria del commit al `/workspace` aislado (si falla, la auditoría termina `failed` y `NO APROBADO` con 0 pruebas), ejecución de `pytest` / `playwright`, analizadores reales de resistencia (F6), integridad de base de datos (F7), seguridad estática + Bandit (F8), experiencia de usuario y brechas funcionales (F10) y sondeo HTTP en staging efímero con métricas de latencia p50/p95 (F9).
-  - **F11 e informes:** dictamen determinista (`APROBADO`, `APROBADO CON CONDICIONES` o `NO APROBADO` — nunca aprueba con fallas críticas abiertas, fallas de reglas de negocio críticas, fallos de carga de código o 0 pruebas efectivamente ejecutadas), explicación en lenguaje claro, exportación a PDF y endpoint CI/CD Quality Gate (`/api/v1/reports/audits/{audit_id}/gate`).
-- **Historial, comparación y gobierno de IA:** comparación entre auditorías del mismo proyecto (hallazgos corregidos, nuevos y recurrentes) y sanitización previa con consentimiento explícito antes de enviar datos a proveedores de IA.
-- **Banco de validación (`validation_app/`):** ejecuta el motor real (analizadores F6/F7/F8/F10 + prober HTTP F9) contra los 5 defectos sembrados en `validation_app/` y reporta con honestidad TP, FN, FP, precisión y recall (sin sondas escritas a mano).
+- **Backend (`backend/`, FastAPI + SQLAlchemy 2.0 + Alembic + PostgreSQL 16):** autenticación JWT, RBAC, proyectos, auditorías (F1–F11), hallazgos, evidencias con SHA-256, informes PDF y Quality Gate por entorno. **Nunca invoca Docker ni monta `/var/run/docker.sock`.**
+- **Worker (`backend/`, Celery + Redis 7):** trabajos prolongados y tareas asíncronas. **Tampoco monta `/var/run/docker.sock`.**
+- **Runner independiente (`runner/service/`, FastAPI):** único servicio autorizado a comunicarse con el daemon Docker para crear, cargar por `tar` sanitizado, ejecutar comandos en allowlist (`pytest`, `bandit -r . -q`, `npx playwright test`, `live_probe`), consultar, cancelar y destruir contenedores efímeros bajo `--runtime=runsc` (gVisor). Aislado en la red interna `runner_net` sin acceso a PostgreSQL, Redis ni volúmenes de evidencias.
+- **Frontend (`frontend/`, React + TypeScript + Vite + Tailwind CSS + Nginx sin privilegios):** interfaz de operación y proxy `/api/`.
+- **Banco de validación (`validation_app/`):** aplicación con 5 errores sembrados conocidos (`seeded_bugs.json`) para medir el motor real (TP, FN, FP).
+- **CI/CD (`.github/workflows/`):** workflows activos para Backend (`backend-ci.yml`), Frontend (`frontend-ci.yml`), Runner (`runner-ci.yml`) e Integración (`integration-ci.yml`).
 
-## Estructura del repositorio
+---
 
-- `backend/` — Plano de control en Python 3.12, FastAPI, Pydantic v2, SQLAlchemy 2.0, Alembic, Celery y ReportLab.
-- `frontend/` — Interfaz en React, TypeScript, Vite, Tailwind CSS y Lucide Icons.
-- `runner/` — Imagen endurecida (`runner/images/Dockerfile.base` con Python 3.12, pytest, ruff, bandit, Node.js 20, `@playwright/test` y Chromium), políticas de red y script de instalación Linux + gVisor (`runner/scripts/setup-linux-gvisor.sh`).
-- `validation_app/` — Aplicación de referencia con 5 errores sembrados conocidos (`seeded_bugs.json`) para validar el motor real de QA Studio.
-- `infra/` — `docker-compose.dev.yml`, `docker-compose.prod.yml` y plantillas de entorno.
-- `docs/` — Decisiones de arquitectura (ADRs) y modelo de seguridad.
+## 1. Requisitos mínimos del servidor (Producción)
 
-## Seguridad y aislamiento
+- **Sistema operativo:** Linux x86_64/arm64 (Ubuntu 22.04/24.04 LTS o Debian 12) con kernel >= 5.15.
+- **Recursos mínimos:** 4 vCPU, 8 GB RAM, 50 GB SSD (ajustar según `RUNNER_MAX_CONCURRENT_SANDBOXES`).
+- **Software base en el host:**
+  - Docker Engine >= 24.0 + Docker Compose Plugin (`docker compose version`).
+  - **gVisor (`runsc`)** instalado y registrado como runtime en `/etc/docker/daemon.json`.
+  - Proxy inverso con TLS (Nginx/Caddy/Traefik) frente al puerto local expuesto por `frontend` (`127.0.0.1:8080`).
 
-- **Ejecución aislada obligatoria (fail-closed):** el plano de control nunca ejecuta código de terceros directamente ni monta `/var/run/docker.sock`. En Linux/WSL2 el runner utiliza `--runtime runsc` (gVisor), usuario sin privilegios (`65532:65532`), sistema de archivos `--read-only`, `--cap-drop ALL`, límites de CPU/RAM/PIDs/tiempo y `--network none`.
-- **Exposición local segura:** los arrancadores escuchan únicamente en `127.0.0.1` (backend `127.0.0.1:8010`, frontend `127.0.0.1:5199`).
-- **Redacción de secretos:** salidas, logs, evidencias y muestras enviadas a IA pasan por redacción de tokens, contraseñas y variables secretas del proyecto.
-- `ALLOW_UNSANDBOXED_DEV_RUNNER` permanece en `false` por defecto.
+---
 
-## Puesta en marcha local
+## 2. Configuración de gVisor (`runsc`) e imagen sandbox
 
-### 1. Backend (Python 3.12)
+Antes de arrancar producción, instala gVisor en el servidor Linux y construye la imagen base de ejecución:
 
 ```bash
-cd backend
-python -m venv .venv
-# Linux/WSL2: source .venv/bin/activate | Windows PowerShell: .\.venv\Scripts\Activate.ps1
-pip install -e ".[dev]"
-alembic upgrade head
-uvicorn app.main:app --reload --host 127.0.0.1 --port 8010
-```
-
-### 2. Frontend (Node.js 20+)
-
-```bash
-cd frontend
-npm install
-npm run dev
-```
-
-La aplicación queda disponible en `http://127.0.0.1:5199/` (proxy `/api` hacia `http://127.0.0.1:8010`).
-
-### 3. Runner aislado (Linux / WSL2 Ubuntu con Docker + gVisor)
-
-```bash
+# 1. Instalar y registrar runsc en Docker (revisar el script antes de ejecutarlo)
 bash runner/scripts/setup-linux-gvisor.sh
+
+# 2. Confirmar que runsc aparece registrado en Docker
+docker info --format '{{json .Runtimes}}'
+
+# 3. Construir la imagen base endurecida del sandbox (usuario 65532:65532)
+docker build -f runner/images/Dockerfile.base -t qa-studio-runner:base runner/images
 ```
 
-Para reconstruir la imagen incluyendo dependencias adicionales de un proyecto específico sin abrir red durante la auditoría:
+Para agregar paquetes específicos de un proyecto sin habilitar red saliente durante la auditoría:
 
 ```bash
 docker build \
@@ -70,17 +51,244 @@ docker build \
   -t qa-studio-runner:base runner/images
 ```
 
-En Windows con WSL2 Ubuntu ya configurado (`.venv-linux` en `backend/`), puedes iniciar ambos servicios en `127.0.0.1` ejecutando `Iniciar_QA_Studio.bat` (usa rutas relativas al repositorio) y detenerlos con `Detener_QA_Studio.bat`.
+---
 
-## Pruebas y verificación
+## 3. Instalación y configuración de variables
 
 ```bash
-# Backend: linter + suite completa
+git clone https://github.com/johan0714/qa-studio.git
+cd qa-studio
+cp infra/env.example infra/.env.prod
+chmod 600 infra/.env.prod
+```
+
+Genera secretos únicos (nunca los guardes en Git):
+
+```bash
+# SECRET_KEY y RUNNER_API_TOKEN (>= 32 caracteres aleatorios, distintos entre sí)
+python3 -c "import secrets; print('SECRET_KEY=' + secrets.token_urlsafe(48))"
+python3 -c "import secrets; print('RUNNER_API_TOKEN=' + secrets.token_urlsafe(48))"
+python3 -c "import secrets; print('POSTGRES_PASSWORD=' + secrets.token_urlsafe(32))"
+python3 -c "import secrets; print('REDIS_PASSWORD=' + secrets.token_urlsafe(32))"
+
+# FERNET_ENCRYPTION_KEY (clave Fernet válida de 32 bytes base64)
+python3 -c "from cryptography.fernet import Fernet; print('FERNET_ENCRYPTION_KEY=' + Fernet.generate_key().decode())"
+```
+
+Edita `infra/.env.prod` y define al menos:
+- `ENVIRONMENT=production`
+- `SECRET_KEY`, `FERNET_ENCRYPTION_KEY`
+- `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`
+- `REDIS_PASSWORD`
+- `RUNNER_API_TOKEN` (compartido exclusivamente entre `backend`/`worker` y `runner`)
+- `CORS_ORIGINS` (dominio HTTPS real del frontend, por ejemplo `https://qa.tu-empresa.com`)
+- `ALLOW_UNSANDBOXED_DEV_RUNNER=false` (obligatorio en producción)
+
+---
+
+## 4. Migraciones de base de datos
+
+Aplica las migraciones de Alembic antes de recibir tráfico:
+
+```bash
+docker compose --env-file infra/.env.prod -f infra/docker-compose.prod.yml up -d postgres redis
+docker compose --env-file infra/.env.prod -f infra/docker-compose.prod.yml run --rm backend alembic upgrade head
+```
+
+### Recuperación administrativa de `projects.owner_id` (solo instalaciones heredadas)
+
+La migración `d9b5c8e3a112` exige `projects.owner_id NOT NULL` y se detiene automáticamente si detecta registros heredados sin propietario (nunca los reasigna ciegamente). Si actualizas una base antigua con filas `NULL`:
+
+```bash
+# 1. Inspeccionar proyectos sin propietario y evidencia auditable disponible
+docker compose --env-file infra/.env.prod -f infra/docker-compose.prod.yml run --rm backend \
+  python -m app.modules.auth.ownership_recovery --dry-run
+
+# 2. Recuperar por evidencia y asignar explícitamente proyectos indeterminados
+docker compose --env-file infra/.env.prod -f infra/docker-compose.prod.yml run --rm backend \
+  python -m app.modules.auth.ownership_recovery \
+  --assign <PROJECT_UUID>=<correo-del-propietario>
+
+# 3. Reaplicar la migración NOT NULL
+docker compose --env-file infra/.env.prod -f infra/docker-compose.prod.yml run --rm backend alembic upgrade head
+```
+
+---
+
+## 5. Inicialización controlada del administrador (Bootstrap atómico)
+
+El registro público (`POST /api/v1/auth/register`) está permanentemente deshabilitado y nunca otorga privilegios de administrador.
+
+Inicializa el único administrador inicial por CLI seguro (sin exponer la contraseña en argumentos ni en el repositorio):
+
+```bash
+docker compose --env-file infra/.env.prod -f infra/docker-compose.prod.yml run --rm -it backend \
+  python -m app.modules.auth.bootstrap_admin \
+  --email admin@tu-empresa.com \
+  --full-name "Administrador QA"
+```
+
+Alternativa vía API (únicamente si definiste temporalmente `BOOTSTRAP_TOKEN` >= 24 caracteres):
+
+```bash
+curl -X POST https://qa.tu-empresa.com/api/v1/auth/bootstrap \
+  -H "Content-Type: application/json" \
+  -H "X-Bootstrap-Token: $BOOTSTRAP_TOKEN" \
+  -d '{"email":"admin@tu-empresa.com","full_name":"Administrador QA","password":"<contraseña-segura>"}'
+```
+
+Tras completar el bootstrap, elimina `BOOTSTRAP_TOKEN` de `infra/.env.prod`. El estado queda sellado atómicamente en la tabla `system_bootstrap_state` (restricción `UNIQUE`) y persiste tras reinicios. Las cuentas adicionales se crean desde la pantalla **Usuarios** (`POST /api/v1/auth/users`).
+
+---
+
+## 6. Arranque en producción
+
+```bash
+# Construir e iniciar todos los servicios (postgres, redis, runner, backend, worker, frontend)
+docker compose --env-file infra/.env.prod -f infra/docker-compose.prod.yml up -d --build
+
+# Comprobar estado y health checks
+docker compose --env-file infra/.env.prod -f infra/docker-compose.prod.yml ps
+```
+
+---
+
+## 7. Verificación real del Runner y gVisor
+
+El endpoint de capacidad distingue explícitamente entre `runtime_detected`, `runtime_registered`, `runtime_tested` y `ready_for_production`. Solo devuelve `ready: true` tras lanzar un contenedor real con `--runtime=runsc`, comprobar `HostConfig.Runtime == "runsc"` y verificar su eliminación sin huérfanos:
+
+```bash
+# Verificar estado reportado por el backend (Control Plane -> Runner)
+curl -fsS http://127.0.0.1:8080/api/v1/system/status
+
+# Ejecutar la suite real de integración gVisor (12 escenarios) sobre el host Linux
+PYTHONPATH=. QA_REQUIRE_REAL_GVISOR=true pytest -v -m gvisor_integration runner/tests/test_gvisor_integration.py
+```
+
+---
+
+## 8. Copias de seguridad (Backups)
+
+Respalda conjuntamente PostgreSQL y el volumen de evidencias (`qa_evidences_data`):
+
+```bash
+mkdir -p backups
+TS=$(date +%Y%m%d_%H%M%S)
+
+# 1. Respaldo lógico consistente de PostgreSQL
+docker compose --env-file infra/.env.prod -f infra/docker-compose.prod.yml exec -T postgres \
+  pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --format=custom > "backups/qa_studio_${TS}.dump"
+
+# 2. Respaldo comprimido del volumen de evidencias y PDFs
+docker run --rm \
+  -v infra_qa_evidences_data:/data:ro \
+  -v "$(pwd)/backups:/backups" \
+  alpine tar czf "/backups/evidences_${TS}.tar.gz" -C /data .
+```
+
+---
+
+## 9. Restauración
+
+```bash
+# 1. Detener backend y worker para evitar escrituras durante la restauración
+docker compose --env-file infra/.env.prod -f infra/docker-compose.prod.yml stop backend worker
+
+# 2. Restaurar PostgreSQL
+docker compose --env-file infra/.env.prod -f infra/docker-compose.prod.yml exec -T postgres \
+  pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists < backups/qa_studio_YYYYMMDD_HHMMSS.dump
+
+# 3. Restaurar volumen de evidencias
+docker run --rm \
+  -v infra_qa_evidences_data:/data \
+  -v "$(pwd)/backups:/backups:ro" \
+  alpine sh -c "rm -rf /data/* && tar xzf /backups/evidences_YYYYMMDD_HHMMSS.tar.gz -C /data"
+
+# 4. Verificar migraciones y levantar servicios
+docker compose --env-file infra/.env.prod -f infra/docker-compose.prod.yml run --rm backend alembic upgrade head
+docker compose --env-file infra/.env.prod -f infra/docker-compose.prod.yml up -d backend worker
+```
+
+---
+
+## 10. Actualización de versiones
+
+1. Crea una copia de seguridad completa (sección 8).
+2. Descarga la nueva versión y reconstruye las imágenes:
+   ```bash
+   git fetch origin && git checkout <tag-o-rama>
+   docker build -f runner/images/Dockerfile.base -t qa-studio-runner:base runner/images
+   docker compose --env-file infra/.env.prod -f infra/docker-compose.prod.yml build
+   ```
+3. Aplica migraciones antes de arrancar el nuevo código:
+   ```bash
+   docker compose --env-file infra/.env.prod -f infra/docker-compose.prod.yml run --rm backend alembic upgrade head
+   ```
+4. Reinicia los servicios y verifica `/api/v1/health` y `/api/v1/system/status`:
+   ```bash
+   docker compose --env-file infra/.env.prod -f infra/docker-compose.prod.yml up -d
+   ```
+
+---
+
+## 11. Puesta en marcha local (Desarrollo)
+
+### Arranque manual separado (3 procesos: Runner + Backend + Frontend)
+
+```bash
+# Terminal 1 — Runner aislado (Linux/WSL2 con Docker + gVisor)
+export PYTHONPATH=.
+export RUNNER_API_TOKEN="dev-local-runner-token-at-least-32-chars"
+uvicorn runner.service.app:app --host 127.0.0.1 --port 8090
+
+# Terminal 2 — Backend Control Plane (sin acceso a Docker)
 cd backend
-ruff check app tests
+export RUNNER_URL="http://127.0.0.1:8090"
+export RUNNER_API_TOKEN="dev-local-runner-token-at-least-32-chars"
+alembic upgrade head
+uvicorn app.main:app --reload --host 127.0.0.1 --port 8010
+
+# Terminal 3 — Frontend (Node.js 20+)
+cd frontend
+npm install
+npm run dev
+```
+
+En Windows con WSL2 Ubuntu ya configurado (`backend/.venv-linux`), puedes iniciar los tres servicios en `127.0.0.1` mediante `Iniciar_QA_Studio.bat` y detenerlos con `Detener_QA_Studio.bat`.
+
+---
+
+## 12. Pruebas y verificación local
+
+```bash
+# Backend: lint, seguridad estática y suite completa
+cd backend
+ruff check app tests ../runner
+bandit -r app -ll -q
 pytest -v
 
-# Frontend: compilación de producción
+# Runner: pruebas unitarias de políticas y allowlist
+PYTHONPATH=. pytest -v runner/tests/test_runner_unit.py
+
+# Runner: pruebas reales contra Docker + gVisor (solo en host Linux/WSL2 con runsc)
+PYTHONPATH=. QA_REQUIRE_REAL_GVISOR=true pytest -v -m gvisor_integration runner/tests/test_gvisor_integration.py
+
+# Frontend: ESLint, TypeScript y compilación de producción
 cd frontend
+npm run lint
+npm run typecheck
 npm run build
 ```
+
+---
+
+## 13. Solución de problemas
+
+| Síntoma | Causa probable | Acción correctiva |
+| --- | --- | --- |
+| `sandbox.ready_for_production: false` con `runtime_registered: false` | `runsc` no está registrado en `/etc/docker/daemon.json` | Ejecuta `runner/scripts/setup-linux-gvisor.sh`, reinicia `dockerd` y comprueba `docker info --format '{{json .Runtimes}}'`. |
+| `sandbox.ready_for_production: false` con `runtime_tested: false` | Falta la imagen `qa-studio-runner:base` o `runsc` falla al crear el contenedor | Ejecuta `docker build -f runner/images/Dockerfile.base -t qa-studio-runner:base runner/images` y revisa `reason` en `/api/v1/sandbox/policy?force_refresh=true`. |
+| `HTTP 503` al consultar `/v1/capability` o `/api/v1/auth/bootstrap` | Falta `RUNNER_API_TOKEN` o `BOOTSTRAP_TOKEN` (< 24/32 caracteres) | Configura los secretos en `.env.prod` o usa el CLI `python -m app.modules.auth.bootstrap_admin`. |
+| `HTTP 409` en bootstrap inicial | Ya existe un administrador registrado en BD | Inicia sesión con el administrador existente o crea nuevos usuarios desde **Usuarios** (`POST /api/v1/auth/users`). |
+| `alembic upgrade head` falla en `d9b5c8e3a112` | Existen proyectos heredados con `owner_id IS NULL` | Ejecuta `python -m app.modules.auth.ownership_recovery --dry-run` y asigna los proyectos pendientes explícitamente con `--assign`. |
+| Quality Gate devuelve `INCOMPLETE` o `NOT_APPROVED` | Pruebas obligatorias sin ejecutar, errores de infraestructura, hallazgos altos/críticos o condiciones abiertas | El parámetro `allow_conditions=true` nunca aprueba el gate; corrige los hallazgos o completa la ejecución real de pruebas antes de publicar. |

@@ -6,7 +6,19 @@ from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db.models import Audit, AuditVerdict, Project, Report, User, UserRole
+from app.core.config import get_settings
+from app.db.models import (
+    Audit,
+    AuditPhase,
+    Finding,
+    Functionality,
+    Project,
+    Report,
+    TestCase,
+    TestRun,
+    User,
+    UserRole,
+)
 from app.db.session import get_db
 from app.modules.auth.dependencies import get_current_user, require_roles
 from app.modules.auth.ownership import (
@@ -18,6 +30,7 @@ from app.modules.evidences.storage import LocalEvidenceStorage
 from app.modules.reports.pdf_generator import render_report_pdf
 from app.modules.reports.schemas import ReportResponse
 from app.modules.reports.service import build_and_save_report
+from app.modules.reports.verdict import evaluate_quality_gate
 
 router = APIRouter(prefix="/reports", tags=["reports"])
 
@@ -116,25 +129,57 @@ def evaluate_release_quality_gate(
     current_user: Annotated[User, Depends(get_current_user)],
     allow_conditions: Annotated[bool, Query()] = False,
 ) -> dict:
-    """Puerta de calidad (Quality Gate) para pipelines CI/CD antes de publicar una versión."""
+    """Puerta de calidad (Quality Gate) gobernada por política del servidor según entorno."""
     report = get_owned_report_by_audit_or_404(
         db,
         audit_id,
         current_user,
         not_found_detail="No existe informe generado para evaluar el Quality Gate de esta auditoría.",
     )
+    settings = get_settings()
+    phases = list(
+        db.scalars(
+            select(AuditPhase)
+            .where(AuditPhase.audit_id == audit_id)
+            .order_by(AuditPhase.phase_number.asc())
+        ).all()
+    )
+    functionalities = list(
+        db.scalars(select(Functionality).where(Functionality.audit_id == audit_id)).all()
+    )
+    findings = list(db.scalars(select(Finding).where(Finding.audit_id == audit_id)).all())
+    test_cases = list(db.scalars(select(TestCase).where(TestCase.audit_id == audit_id)).all())
+    test_runs = list(db.scalars(select(TestRun).where(TestRun.audit_id == audit_id)).all())
 
-    passed = report.verdict == AuditVerdict.approved or (
-        report.verdict == AuditVerdict.approved_with_conditions and allow_conditions
+    gate = evaluate_quality_gate(
+        phases=phases,
+        functionalities=functionalities,
+        findings=findings,
+        test_cases=test_cases,
+        test_runs=test_runs,
+        environment=settings.environment,
+        allow_conditions_requested=allow_conditions,
     )
 
     return {
         "audit_id": str(audit_id),
-        "passed": passed,
-        "verdict": report.verdict.value,
-        "allow_conditions": allow_conditions,
-        "open_critical_count": report.open_critical_count,
-        "not_tested_critical_count": report.not_tested_critical_count,
-        "verdict_reason": report.summary_json.get("verdict_reason", ""),
+        "passed": gate.passed,
+        "gate_status": gate.gate_status,
+        "verdict": gate.verdict.value,
+        "policy_profile": gate.policy_profile,
+        "policy_enforced_by": "server",
+        "environment": gate.environment,
+        "development_intermediate_state": gate.development_intermediate_state,
+        "client_override_rejected": gate.client_override_rejected,
+        "open_critical_count": gate.open_critical_count,
+        "open_high_count": gate.open_high_count,
+        "open_medium_or_risk_count": gate.open_medium_or_risk_count,
+        "failed_tests_count": gate.failed_tests_count,
+        "infra_error_tests_count": gate.infra_error_tests_count,
+        "unexecuted_tests_count": gate.unexecuted_tests_count,
+        "not_tested_critical_count": gate.not_tested_critical_count,
+        "effective_executed_tests_count": gate.effective_executed_tests_count,
+        "blocking_reasons": list(gate.blocking_reasons),
+        "verdict_reason": gate.reason,
         "commit_sha": report.summary_json.get("project", {}).get("commit_sha", ""),
     }

@@ -1,3 +1,5 @@
+import os
+
 from fastapi.testclient import TestClient
 
 
@@ -5,7 +7,8 @@ def test_validation_bench_measures_real_engine_honestly_and_records_history(
     client: TestClient,
 ) -> None:
     reg = client.post(
-        "/api/v1/auth/register",
+        "/api/v1/auth/bootstrap",
+        headers={"X-Bootstrap-Token": os.environ["BOOTSTRAP_TOKEN"]},
         json={
             "email": "bench@qastudio.example",
             "full_name": "Bench Runner",

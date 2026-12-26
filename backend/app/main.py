@@ -73,6 +73,12 @@ def system_status() -> dict:
         "sandbox": {
             "configured_runtime": sandbox_cap["configured_runtime"],
             "allow_unsandboxed_dev_runner": sandbox_cap["allow_unsandboxed_dev_runner"],
+            "runner_configured": sandbox_cap.get("runner_configured", False),
+            "runner_reachable": sandbox_cap.get("runner_reachable", False),
+            "runtime_detected": sandbox_cap.get("runtime_detected", False),
+            "runtime_registered": sandbox_cap.get("runtime_registered", False),
+            "runtime_tested": sandbox_cap.get("runtime_tested", False),
+            "ready_for_production": sandbox_cap.get("ready_for_production", False),
             "ready": sandbox_cap["ready"],
             "note": sandbox_cap["reason"],
         },

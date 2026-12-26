@@ -1,3 +1,5 @@
+import os
+
 from fastapi.testclient import TestClient
 
 from app.modules.engine.adapters.registry import select_adapter
@@ -6,7 +8,8 @@ from app.workers.celery_app import celery_app
 
 def _auth_headers(client: TestClient, email: str) -> dict:
     resp = client.post(
-        "/api/v1/auth/register",
+        "/api/v1/auth/bootstrap",
+        headers={"X-Bootstrap-Token": os.environ["BOOTSTRAP_TOKEN"]},
         json={"email": email, "full_name": "QA Lead", "password": "StrongPassword!123"},
     )
     assert resp.status_code == 201

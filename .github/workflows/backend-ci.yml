@@ -1,0 +1,88 @@
+name: Backend CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "backend/**"
+      - "runner/**"
+      - "validation_app/**"
+      - ".github/workflows/backend-ci.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "backend/**"
+      - "runner/**"
+      - "validation_app/**"
+      - ".github/workflows/backend-ci.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  backend-checks:
+    name: Lint, Migrations, Security & Unit Tests
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: qa_studio_ci
+          POSTGRES_PASSWORD: ci_ephemeral_password_only
+          POSTGRES_DB: qa_studio_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U qa_studio_ci -d qa_studio_ci"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install backend and security dependencies
+        working-directory: backend
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,postgres]" bandit
+
+      - name: Lint with Ruff
+        working-directory: backend
+        run: ruff check app tests ../runner/service
+
+      - name: Validate application imports
+        working-directory: backend
+        env:
+          DATABASE_URL: sqlite:///./ci_import_check.db
+          ENVIRONMENT: test
+          SECRET_KEY: ci-import-check-secret-key-at-least-32-chars
+        run: python -c "from app.main import app; print('Imported:', app.title)"
+
+      - name: Verify Alembic migrations against PostgreSQL 16
+        working-directory: backend
+        env:
+          DATABASE_URL: postgresql+psycopg://qa_studio_ci:ci_ephemeral_password_only@127.0.0.1:5432/qa_studio_ci
+          ENVIRONMENT: test
+          SECRET_KEY: ci-migration-check-secret-key-at-least-32-chars
+        run: |
+          alembic upgrade head
+          alembic current
+
+      - name: Basic static security check (Bandit)
+        working-directory: backend
+        run: bandit -r app -ll -q
+
+      - name: Run full backend test suite (Pytest)
+        working-directory: backend
+        env:
+          ENVIRONMENT: test
+        run: pytest -q

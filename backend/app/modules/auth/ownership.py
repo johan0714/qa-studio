@@ -1,4 +1,4 @@
-"""Control de acceso por propiedad de proyecto en todos los endpoints."""
+"""Control de acceso por propiedad de proyecto y validación de relaciones en todos los endpoints."""
 
 import uuid
 
@@ -6,7 +6,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db.models import Audit, Evidence, Finding, Project, Report, User
+from app.db.models import Audit, Evidence, Finding, Project, Report, TestRun, User
 
 
 def get_owned_project_or_404(db: Session, project_id: uuid.UUID, user: User) -> Project:
@@ -36,17 +36,80 @@ def get_owned_audit_or_404(db: Session, audit_id: uuid.UUID, user: User) -> Audi
 
 
 def get_owned_finding_or_404(db: Session, finding_id: uuid.UUID, user: User) -> Finding:
-    """Devuelve el hallazgo únicamente si su proyecto pertenece al usuario autenticado."""
+    """Devuelve el hallazgo únicamente si pertenece a una auditoría y proyecto del usuario."""
     finding = db.scalar(
         select(Finding)
-        .join(Project, Finding.project_id == Project.id)
-        .where(Finding.id == finding_id, Project.owner_id == user.id)
+        .join(Audit, Finding.audit_id == Audit.id)
+        .join(Project, Audit.project_id == Project.id)
+        .where(
+            Finding.id == finding_id,
+            Finding.project_id == Project.id,
+            Project.owner_id == user.id,
+        )
     )
     if finding is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Hallazgo no encontrado."
         )
     return finding
+
+
+def get_owned_finding_for_audit_or_404(
+    db: Session, finding_id: uuid.UUID, audit_id: uuid.UUID, user: User
+) -> Finding:
+    """Verifica que el hallazgo existe, pertenece a la auditoría exacta y al propietario."""
+    finding = db.scalar(
+        select(Finding)
+        .join(Audit, Finding.audit_id == Audit.id)
+        .join(Project, Audit.project_id == Project.id)
+        .where(
+            Finding.id == finding_id,
+            Finding.audit_id == audit_id,
+            Finding.project_id == Project.id,
+            Project.owner_id == user.id,
+        )
+    )
+    if finding is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Hallazgo no encontrado."
+        )
+    return finding
+
+
+def get_owned_test_run_or_404(db: Session, test_run_id: uuid.UUID, user: User) -> TestRun:
+    """Verifica que una ejecución de prueba pertenece a una auditoría y proyecto del usuario."""
+    test_run = db.scalar(
+        select(TestRun)
+        .join(Audit, TestRun.audit_id == Audit.id)
+        .join(Project, Audit.project_id == Project.id)
+        .where(TestRun.id == test_run_id, Project.owner_id == user.id)
+    )
+    if test_run is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Ejecución de prueba no encontrada."
+        )
+    return test_run
+
+
+def get_owned_test_run_for_audit_or_404(
+    db: Session, test_run_id: uuid.UUID, audit_id: uuid.UUID, user: User
+) -> TestRun:
+    """Verifica que `test_run_id` pertenece exactamente a `audit_id` y al propietario autenticado."""
+    test_run = db.scalar(
+        select(TestRun)
+        .join(Audit, TestRun.audit_id == Audit.id)
+        .join(Project, Audit.project_id == Project.id)
+        .where(
+            TestRun.id == test_run_id,
+            TestRun.audit_id == audit_id,
+            Project.owner_id == user.id,
+        )
+    )
+    if test_run is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Ejecución de prueba no encontrada."
+        )
+    return test_run
 
 
 def get_owned_evidence_or_404(db: Session, evidence_id: uuid.UUID, user: User) -> Evidence:

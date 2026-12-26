@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     # Seguridad y cifrado
     secret_key: str = "dev-insecure-secret-key-change-in-production-min-32"
     fernet_encryption_key: str = ""
+    bootstrap_token: str = ""
     access_token_expire_minutes: int = 60
 
     # Base de datos
@@ -33,7 +34,11 @@ class Settings(BaseSettings):
     evidence_storage_backend: Literal["local", "s3"] = "local"
     evidence_local_dir: str = "./storage/evidences"
 
-    # Aislamiento del runner (Sección 13)
+    # Aislamiento del runner independiente (Sección 13 — Control Plane -> Data Plane)
+    runner_url: str = ""
+    runner_api_token: str = ""
+    runner_timeout_seconds: int = 120
+    runner_verify_tls: bool = True
     sandbox_runtime: Literal["gvisor", "firecracker", "kata"] = "gvisor"
     allow_unsandboxed_dev_runner: bool = False
     sandbox_default_cpu_limit: str = "1.0"
@@ -76,6 +81,14 @@ class Settings(BaseSettings):
             if not self.fernet_encryption_key:
                 raise RuntimeError(
                     "Configuración insegura: FERNET_ENCRYPTION_KEY es obligatoria en producción."
+                )
+            if not self.runner_url:
+                raise RuntimeError(
+                    "Configuración insegura: RUNNER_URL es obligatoria en producción."
+                )
+            if "change-in-production" in self.runner_api_token or len(self.runner_api_token) < 32:
+                raise RuntimeError(
+                    "Configuración insegura: RUNNER_API_TOKEN debe ser un secreto aleatorio >= 32 caracteres."
                 )
 
 

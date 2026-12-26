@@ -86,6 +86,7 @@ def list_audits(
         .order_by(Audit.created_at.desc())
     )
     if project_id is not None:
+        get_owned_project_or_404(db, project_id, current_user)
         stmt = stmt.where(Audit.project_id == project_id)
     audits = db.scalars(stmt).all()
     return [AuditResponse.model_validate(a) for a in audits]

@@ -100,22 +100,32 @@ export function App() {
 
   const [user, setUser] = useState<User | null>(null);
   const [publicRegistrationOpen, setPublicRegistrationOpen] = useState(false);
-  const [authMode, setAuthMode] = useState<"login" | "register">("login");
+  const [bootstrapRequired, setBootstrapRequired] = useState(false);
+  const [bootstrapTokenConfigured, setBootstrapTokenConfigured] = useState(false);
+  const [authMode, setAuthMode] = useState<"login" | "bootstrap">("login");
   const [email, setEmail] = useState("");
   const [fullName, setFullName] = useState("");
   const [password, setPassword] = useState("");
+  const [bootstrapToken, setBootstrapToken] = useState("");
   const [authError, setAuthError] = useState<string | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
 
   async function refreshRegistrationStatus() {
     try {
       const regStatus = await api.getRegistrationStatus();
-      setPublicRegistrationOpen(regStatus.public_registration_open);
-      if (!regStatus.public_registration_open) {
+      setPublicRegistrationOpen(Boolean(regStatus.public_registration_open));
+      const canBootstrap = Boolean(
+        regStatus.bootstrap_required && regStatus.bootstrap_token_configured
+      );
+      setBootstrapRequired(Boolean(regStatus.bootstrap_required));
+      setBootstrapTokenConfigured(Boolean(regStatus.bootstrap_token_configured));
+      if (!canBootstrap) {
         setAuthMode("login");
       }
     } catch {
       setPublicRegistrationOpen(false);
+      setBootstrapRequired(false);
+      setBootstrapTokenConfigured(false);
     }
   }
 
@@ -152,15 +162,17 @@ export function App() {
     setAuthError(null);
     setAuthBusy(true);
     try {
-      const useRegister = authMode === "register" && publicRegistrationOpen;
-      const res = useRegister
-        ? await api.register(email, fullName, password)
+      const useBootstrap =
+        authMode === "bootstrap" && bootstrapRequired && bootstrapTokenConfigured;
+      const res = useBootstrap
+        ? await api.bootstrapAdmin(email, fullName, password, bootstrapToken)
         : await api.login(email, password);
       setStoredToken(res.access_token);
       setUser(res.user);
       setPassword("");
-      if (useRegister) {
-        setPublicRegistrationOpen(false);
+      setBootstrapToken("");
+      if (useBootstrap) {
+        setBootstrapRequired(false);
         setAuthMode("login");
       }
     } catch (err) {
@@ -312,15 +324,23 @@ export function App() {
                       <td className="px-5 py-3 font-medium">Sandbox aislado (Sección 13)</td>
                       <td className="px-5 py-3">
                         <StatusBadge
-                          ok={Boolean(status?.sandbox.ready)}
-                          label={status?.sandbox.ready ? "Listo" : "Pendiente (Hito 2)"}
+                          ok={Boolean(status?.sandbox.ready_for_production ?? status?.sandbox.ready)}
+                          label={
+                            status?.sandbox.ready_for_production
+                              ? "Verificado (gVisor)"
+                              : "Bloqueado (fail-closed)"
+                          }
                         />
                       </td>
                       <td className="px-5 py-3 text-xs text-slate-600">
                         {status
-                          ? `Runtime configurado: ${status.sandbox.configured_runtime} · fallback inseguro: ${
-                              status.sandbox.allow_unsandboxed_dev_runner ? "sí" : "bloqueado"
-                            }`
+                          ? `Runtime: ${status.sandbox.configured_runtime} · detectado: ${
+                              status.sandbox.runtime_detected ? "sí" : "no"
+                            } · registrado: ${
+                              status.sandbox.runtime_registered ? "sí" : "no"
+                            } · probado: ${
+                              status.sandbox.runtime_tested ? "sí" : "no"
+                            } · ${status.sandbox.note}`
                           : "—"}
                       </td>
                     </tr>
@@ -448,44 +468,59 @@ export function App() {
                     >
                       Iniciar sesión
                     </button>
-                    {publicRegistrationOpen && (
+                    {bootstrapRequired && bootstrapTokenConfigured && (
                       <button
                         type="button"
                         onClick={() => {
-                          setAuthMode("register");
+                          setAuthMode("bootstrap");
                           setAuthError(null);
                         }}
                         className={`rounded px-3 py-1.5 text-xs font-medium ${
-                          authMode === "register"
+                          authMode === "bootstrap"
                             ? "bg-slate-900 text-white"
                             : "bg-slate-100 text-slate-600"
                         }`}
                       >
-                        Registrar administrador inicial
+                        Bootstrap administrador inicial
                       </button>
                     )}
                   </div>
 
                   {!publicRegistrationOpen && (
                     <div className="rounded border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
-                      El registro público está cerrado. Si necesitas acceso, solicita a un administrador
-                      que cree tu cuenta en la sección <strong>Usuarios</strong>.
+                      {bootstrapRequired
+                        ? "El registro público está deshabilitado. Inicializa el administrador mediante bootstrap controlado (CLI o token autorizado)."
+                        : "El registro público está cerrado. Si necesitas acceso, solicita a un administrador que cree tu cuenta en la sección Usuarios."}
                     </div>
                   )}
 
-                  {authMode === "register" && publicRegistrationOpen && (
-                    <div>
-                      <label className="mb-1 block text-xs font-medium text-slate-700">
-                        Nombre completo
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        value={fullName}
-                        onChange={(e) => setFullName(e.target.value)}
-                        className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none"
-                      />
-                    </div>
+                  {authMode === "bootstrap" && bootstrapRequired && bootstrapTokenConfigured && (
+                    <>
+                      <div>
+                        <label className="mb-1 block text-xs font-medium text-slate-700">
+                          Token de bootstrap (X-Bootstrap-Token)
+                        </label>
+                        <input
+                          type="password"
+                          required
+                          value={bootstrapToken}
+                          onChange={(e) => setBootstrapToken(e.target.value)}
+                          className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs font-medium text-slate-700">
+                          Nombre completo
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={fullName}
+                          onChange={(e) => setFullName(e.target.value)}
+                          className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none"
+                        />
+                      </div>
+                    </>
                   )}
 
                   <div>
@@ -504,14 +539,14 @@ export function App() {
                   <div>
                     <label className="mb-1 block text-xs font-medium text-slate-700">
                       Contraseña{" "}
-                      {authMode === "register" && publicRegistrationOpen
+                      {authMode === "bootstrap" && bootstrapRequired
                         ? "(mínimo 10 caracteres)"
                         : ""}
                     </label>
                     <input
                       type="password"
                       required
-                      minLength={authMode === "register" && publicRegistrationOpen ? 10 : 1}
+                      minLength={authMode === "bootstrap" && bootstrapRequired ? 10 : 1}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none"
@@ -531,8 +566,8 @@ export function App() {
                   >
                     {authBusy
                       ? "Procesando..."
-                      : authMode === "register" && publicRegistrationOpen
-                        ? "Crear administrador inicial"
+                      : authMode === "bootstrap" && bootstrapRequired
+                        ? "Inicializar administrador"
                         : "Entrar"}
                   </button>
                 </form>

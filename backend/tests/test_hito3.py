@@ -1,10 +1,13 @@
+import os
+
 import pytest
 from fastapi.testclient import TestClient
 
 
 def _auth_headers(client: TestClient, email: str = "qa@qastudio.example") -> dict:
     resp = client.post(
-        "/api/v1/auth/register",
+        "/api/v1/auth/bootstrap",
+        headers={"X-Bootstrap-Token": os.environ["BOOTSTRAP_TOKEN"]},
         json={"email": email, "full_name": "QA Lead", "password": "StrongPassword!123"},
     )
     assert resp.status_code == 201

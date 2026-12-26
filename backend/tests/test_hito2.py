@@ -1,11 +1,17 @@
+import os
+import sys
+from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
 
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
 from app.modules.sandbox.manager import (
     FailClosedSandboxManager,
-    LinuxGVisorSandboxManager,
     SandboxUnavailableError,
-    build_docker_run_args,
 )
 from app.modules.sandbox.policy import (
     SandboxLimits,
@@ -15,6 +21,8 @@ from app.modules.sandbox.policy import (
     validate_sandbox_spec,
 )
 from app.modules.sandbox.redaction import redact_secrets
+from runner.service.docker_runtime import build_docker_run_args
+from runner.service.policy import RunnerSandboxSpec
 
 
 def _valid_spec(**overrides) -> SandboxSpec:
@@ -31,7 +39,15 @@ def _valid_spec(**overrides) -> SandboxSpec:
 def test_validate_sandbox_spec_accepts_hardened_default() -> None:
     spec = _valid_spec()
     validate_sandbox_spec(spec)
-    args = build_docker_run_args(spec)
+    runner_spec = RunnerSandboxSpec(
+        sandbox_id=spec.sandbox_id,
+        audit_id=spec.audit_id,
+        project_id=spec.project_id,
+        image=spec.image,
+    )
+    args = build_docker_run_args(
+        runner_spec, allowed_images=frozenset({"qa-studio-runner:base"})
+    )
     assert "--runtime" in args and "runsc" in args
     assert "--user" in args and "65532:65532" in args
     assert "--cap-drop" in args and "ALL" in args
@@ -93,7 +109,8 @@ def test_sandbox_policy_endpoint_requires_auth_and_reports_controls(client: Test
     assert client.get("/api/v1/sandbox/policy").status_code == 401
 
     reg = client.post(
-        "/api/v1/auth/register",
+        "/api/v1/auth/bootstrap",
+        headers={"X-Bootstrap-Token": os.environ["BOOTSTRAP_TOKEN"]},
         json={
             "email": "sec@qastudio.example",
             "full_name": "Sec Auditor",
@@ -107,37 +124,7 @@ def test_sandbox_policy_endpoint_requires_auth_and_reports_controls(client: Test
     assert body["enforced_controls"]["privileged_allowed"] is False
     assert body["enforced_controls"]["non_root_uid"] == 65532
     assert body["enforced_controls"]["modifies_original_repo"] is False
-
-
-def test_linux_gvisor_manager_create_execute_destroy_mocked(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[list[str]] = []
-
-    class _FakeProc:
-        def __init__(self, returncode: int = 0, stdout: str = "", stderr: str = "") -> None:
-            self.returncode = returncode
-            self.stdout = stdout
-            self.stderr = stderr
-
-    def _fake_run(args, **kwargs):
-        calls.append(list(args))
-        if args[:2] == ["docker", "exec"]:
-            return _FakeProc(0, stdout="passed token=ghp_1234567890abcdefghijklmnop", stderr="")
-        return _FakeProc(0, stdout="cid123", stderr="")
-
-    monkeypatch.setattr(
-        "app.modules.sandbox.manager.inspect_host_sandbox_capability",
-        lambda: {"ready": True, "configured_runtime": "gvisor"},
-    )
-    monkeypatch.setattr("app.modules.sandbox.manager.subprocess.run", _fake_run)
-
-    mgr = LinuxGVisorSandboxManager()
-    handle = mgr.create(_valid_spec())
-    res = mgr.execute(handle, ["pytest", "-q"], timeout_seconds=30)
-    mgr.destroy(handle)
-
-    assert res.exit_code == 0
-    assert "ghp_1234567890" not in res.stdout_redacted
-    assert calls[0][:2] == ["docker", "run"]
-    assert "--runtime" in calls[0] and "runsc" in calls[0]
-    assert calls[1] == ["docker", "exec", handle.sandbox_id, "pytest", "-q"]
-    assert calls[2] == ["docker", "rm", "-f", handle.sandbox_id]
+    assert "runtime_detected" in body["capability"]
+    assert "runtime_registered" in body["capability"]
+    assert "runtime_tested" in body["capability"]
+    assert "ready_for_production" in body["capability"]

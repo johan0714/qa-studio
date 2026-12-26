@@ -67,10 +67,20 @@ export const api = {
   getHealth: () => request<HealthResponse>("/api/v1/health"),
   getSystemStatus: () => request<SystemStatusResponse>("/api/v1/system/status"),
   getRegistrationStatus: () =>
-    request<{ public_registration_open: boolean }>("/api/v1/auth/registration-status"),
-  register: (email: string, full_name: string, password: string) =>
-    request<AuthResponse>("/api/v1/auth/register", {
+    request<{
+      public_registration_open: boolean;
+      bootstrap_required?: boolean;
+      bootstrap_token_configured?: boolean;
+    }>("/api/v1/auth/registration-status"),
+  bootstrapAdmin: (
+    email: string,
+    full_name: string,
+    password: string,
+    bootstrapToken: string
+  ) =>
+    request<AuthResponse>("/api/v1/auth/bootstrap", {
       method: "POST",
+      headers: { "X-Bootstrap-Token": bootstrapToken },
       body: JSON.stringify({ email, full_name, password }),
     }),
   login: (email: string, password: string) =>

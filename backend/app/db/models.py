@@ -128,6 +128,20 @@ class User(Base):
     )
 
 
+class SystemBootstrapState(Base):
+    __tablename__ = "system_bootstrap_state"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    singleton_key: Mapped[str] = mapped_column(
+        String(40), unique=True, nullable=False, default="initial_admin"
+    )
+    admin_user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    method: Mapped[str] = mapped_column(String(40), nullable=False, default="cli_bootstrap")
+    bootstrapped_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class GitHubInstallation(Base):
     __tablename__ = "github_installations"
 
@@ -144,8 +158,8 @@ class Project(Base):
     __tablename__ = "projects"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    owner_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
     name: Mapped[str] = mapped_column(String(150), nullable=False, index=True)
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")

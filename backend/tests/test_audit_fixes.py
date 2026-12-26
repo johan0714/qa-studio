@@ -1,5 +1,6 @@
 """Pruebas de regresión para las correcciones de la auditoría de QA Studio."""
 
+import os
 import uuid
 from pathlib import Path
 
@@ -21,7 +22,8 @@ from app.modules.sandbox.policy import SandboxSpec
 
 def _auth_headers(client: TestClient, email: str) -> dict[str, str]:
     resp = client.post(
-        "/api/v1/auth/register",
+        "/api/v1/auth/bootstrap",
+        headers={"X-Bootstrap-Token": os.environ["BOOTSTRAP_TOKEN"]},
         json={"email": email, "full_name": "QA Auditor", "password": "StrongPassword!123"},
     )
     assert resp.status_code == 201
@@ -866,9 +868,10 @@ def test_point4_validation_bench_honestly_measures_real_engine_on_validation_app
 def test_point5_public_registration_closed_after_first_user_and_admin_creates_users(
     client: TestClient,
 ) -> None:
-    """Punto 5: solo el primer usuario puede registrarse públicamente; los demás los crea el admin."""
+    """Punto 5: el administrador inicial se crea por bootstrap controlado; registro público cerrado."""
     first = client.post(
-        "/api/v1/auth/register",
+        "/api/v1/auth/bootstrap",
+        headers={"X-Bootstrap-Token": os.environ["BOOTSTRAP_TOKEN"]},
         json={
             "email": "p5-admin@qastudio.example",
             "full_name": "Admin Principal",
@@ -934,9 +937,10 @@ def test_point5_user_isolation_across_all_endpoints(
 
     get_settings.cache_clear()
 
-    # Usuario A (admin inicial)
+    # Usuario A (admin inicial mediante bootstrap controlado)
     reg_a = client.post(
-        "/api/v1/auth/register",
+        "/api/v1/auth/bootstrap",
+        headers={"X-Bootstrap-Token": os.environ["BOOTSTRAP_TOKEN"]},
         json={
             "email": "owner-a@qastudio.example",
             "full_name": "Owner A",

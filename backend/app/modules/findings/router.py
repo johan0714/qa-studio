@@ -22,6 +22,7 @@ from app.modules.auth.ownership import (
     get_owned_audit_or_404,
     get_owned_finding_or_404,
     get_owned_project_or_404,
+    get_owned_test_run_for_audit_or_404,
 )
 from app.modules.evidences.schemas import EvidenceResponse
 from app.modules.findings.schemas import (
@@ -53,8 +54,10 @@ def list_findings(
         .order_by(Finding.created_at.desc())
     )
     if project_id is not None:
+        get_owned_project_or_404(db, project_id, current_user)
         stmt = stmt.where(Finding.project_id == project_id)
     if audit_id is not None:
+        get_owned_audit_or_404(db, audit_id, current_user)
         stmt = stmt.where(Finding.audit_id == audit_id)
     if severity is not None:
         stmt = stmt.where(Finding.severity == severity)
@@ -73,6 +76,8 @@ def create_finding(
 ) -> FindingResponse:
     audit = get_owned_audit_or_404(db, payload.audit_id, current_user)
     project = get_owned_project_or_404(db, audit.project_id, current_user)
+    if payload.test_run_id is not None:
+        get_owned_test_run_for_audit_or_404(db, payload.test_run_id, audit.id, current_user)
 
     code = generate_finding_code(db, project)
     fingerprint = compute_finding_fingerprint(
@@ -126,7 +131,7 @@ def get_finding_detail(
     finding = get_owned_finding_or_404(db, finding_id, current_user)
     evidences = db.scalars(
         select(Evidence)
-        .where(Evidence.finding_id == finding.id)
+        .where(Evidence.finding_id == finding.id, Evidence.audit_id == finding.audit_id)
         .order_by(Evidence.created_at.desc())
     ).all()
     return FindingDetailResponse(

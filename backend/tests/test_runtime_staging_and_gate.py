@@ -13,7 +13,8 @@ from app.modules.engine.runtime_prober import (
 
 def _auth_headers(client: TestClient, email: str) -> dict:
     resp = client.post(
-        "/api/v1/auth/register",
+        "/api/v1/auth/bootstrap",
+        headers={"X-Bootstrap-Token": os.environ["BOOTSTRAP_TOKEN"]},
         json={"email": email, "full_name": "Gate Tester", "password": "StrongPassword!123"},
     )
     assert resp.status_code == 201
@@ -109,12 +110,16 @@ def test_release_quality_gate_endpoint_enforces_verdict(client: TestClient) -> N
     assert strict_gate.status_code == 200
     assert strict_gate.json()["verdict"] == "approved_with_conditions"
     assert strict_gate.json()["passed"] is False
+    assert strict_gate.json()["gate_status"] == "NOT_APPROVED"
+    assert strict_gate.json()["development_intermediate_state"] == "APPROVED_WITH_CONDITIONS_DEV_ONLY"
 
-    relaxed_gate = client.get(
+    # Incluso si el cliente solicita allow_conditions=true, una aprobación condicionada NUNCA devuelve passed: true
+    attempted_override = client.get(
         f"/api/v1/reports/audits/{audit_id}/gate?allow_conditions=true", headers=headers
     )
-    assert relaxed_gate.status_code == 200
-    assert relaxed_gate.json()["passed"] is True
+    assert attempted_override.status_code == 200
+    assert attempted_override.json()["passed"] is False
+    assert attempted_override.json()["client_override_rejected"] is True
 
     # Con falla crítica abierta -> not_approved (ni con allow_conditions pasa)
     client.post(

@@ -1,0 +1,73 @@
+name: Runner CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "runner/**"
+      - "backend/app/modules/sandbox/**"
+      - "backend/tests/test_gvisor_capability.py"
+      - "backend/tests/test_runner_separation.py"
+      - ".github/workflows/runner-ci.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "runner/**"
+      - "backend/app/modules/sandbox/**"
+      - "backend/tests/test_gvisor_capability.py"
+      - "backend/tests/test_runner_separation.py"
+      - ".github/workflows/runner-ci.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  runner-policy-and-unit:
+    name: Runner Dockerfile, Policy & Unit Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install runner and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r runner/service/requirements.txt pytest ruff httpx
+
+      - name: Lint runner service and tests
+        run: ruff check runner
+
+      - name: Run runner unit, policy, config & resource-limit tests
+        env:
+          PYTHONPATH: .
+        run: pytest -q runner/tests/test_runner_unit.py
+
+      - name: Validate runner service Dockerfile syntax & build
+        run: docker build --file runner/service/Dockerfile --tag qa-studio-runner-service:ci .
+
+      - name: Validate sandbox base Dockerfile syntax
+        run: test -f runner/images/Dockerfile.base && grep -q "USER 65532:65532" runner/images/Dockerfile.base
+
+  # Pruebas REALES con gVisor (runsc): requieren un runner self-hosted Linux con Docker + runsc.
+  # Nunca se simulan con mocks en GitHub-hosted runners.
+  runner-gvisor-integration-self-hosted:
+    name: Real gVisor Integration (Self-Hosted Linux + runsc)
+    if: ${{ vars.ENABLE_GVISOR_SELF_HOSTED_CI == 'true' }}
+    runs-on: [self-hosted, linux, gvisor]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run real gVisor sandbox integration tests
+        env:
+          PYTHONPATH: .
+          QA_REQUIRE_REAL_GVISOR: "true"
+        run: pytest -v -m gvisor_integration runner/tests/test_gvisor_integration.py
