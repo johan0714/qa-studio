@@ -43,6 +43,14 @@ def test_github_actions_workflows_exist_and_have_no_hardcoded_prod_secrets() -> 
     assert '"lint": "eslint src"' in pkg_text
     assert '"test:coverage": "vitest run --coverage"' in pkg_text
 
+    # Verificar nombres de artefactos de cobertura exigidos por el contrato CI
+    for wf_name, artifact in (
+        ("frontend-ci.yml", "name: frontend-coverage\n"),
+        ("backend-ci.yml", "name: backend-coverage\n"),
+        ("runner-ci.yml", "name: runner-coverage\n"),
+    ):
+        assert artifact in (workflows_dir / wf_name).read_text(encoding="utf-8")
+
 
 def test_production_compose_separates_backend_from_docker_socket() -> None:
     compose_path = REPO_ROOT / "infra" / "docker-compose.prod.yml"

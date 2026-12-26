@@ -108,13 +108,20 @@ jobs:
           --module modules/sandbox=75
           --module modules/reports=80
 
-      - name: Upload backend coverage and pip-audit artifacts
+      - name: Upload backend coverage artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: backend-coverage-and-audit
+          name: backend-coverage
           path: |
             backend/coverage.xml
             backend/htmlcov/
-            pip-audit-backend.json
+          if-no-files-found: ignore
+
+      - name: Upload backend pip-audit artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-pip-audit
+          path: pip-audit-backend.json
           if-no-files-found: ignore
